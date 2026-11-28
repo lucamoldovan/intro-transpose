@@ -2,7 +2,8 @@ from __future__ import annotations
 import os, subprocess, shutil
 from pathlib import Path
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse\nfrom fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 import audio_engine as e
 from pydantic import BaseModel
 app=FastAPI(title="Casa Pâinii Music Prep")
