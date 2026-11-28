@@ -104,6 +104,9 @@ def validate_audio(path: Path, minimum_bytes: int = 1024) -> dict:
         raise ValueError("Audio must be a valid mono or stereo file with a usable sample rate.")
     if info.duration <= 0 or info.duration > 3600:
         raise ValueError("Audio duration is invalid or longer than one hour.")
+    probe, _ = librosa.load(str(path), sr=None, mono=False, duration=min(5.0, info.duration))
+    if probe.size == 0 or not np.isfinite(probe).all():
+        raise ValueError("The audio container is readable, but its audio data cannot be decoded.")
     return {"duration": float(info.duration), "sample_rate": int(info.samplerate),
             "channels": int(info.channels), "frames": int(info.frames)}
 
