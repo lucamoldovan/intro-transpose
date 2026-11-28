@@ -24,8 +24,13 @@ MAJOR_PROFILE = np.array([6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 
 MINOR_PROFILE = np.array([6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17])
 
 
+def canonical_asset_path(path: Path) -> str:
+    # macOS media paths are commonly case-insensitive; normalize case for stable identity.
+    return os.path.normpath(str(Path(path).expanduser().resolve())).casefold()
+
+
 def asset_id(path: Path) -> str:
-    return hashlib.sha256(str(path.expanduser().resolve()).encode("utf-8")).hexdigest()[:20]
+    return hashlib.sha256(canonical_asset_path(path).encode("utf-8")).hexdigest()[:20]
 
 
 def paths_for(path: Path) -> tuple[Path, Path, Path]:
@@ -135,7 +140,7 @@ def create_master(source: Path) -> tuple[Path, dict]:
         os.replace(temp, master)
         manifest = {
             "version": 1,
-            "asset_path": str(source),
+            "asset_path": canonical_asset_path(source),
             "master_sha256": source_hash,
             "baseline_asset_sha256": sha256_file(source),
             "last_output_sha256": None,
@@ -152,7 +157,7 @@ def master_status(source: Path) -> tuple[Path, dict | None]:
     manifest = load_manifest(manifest_path)
     if not master.is_file() or not manifest:
         return master, None
-    if manifest.get("asset_path") != str(Path(source).expanduser().resolve()):
+    if manifest.get("asset_path") != canonical_asset_path(source):
         return master, None
     if sha256_file(master) != manifest.get("master_sha256"):
         return master, None
@@ -205,6 +210,12 @@ def render_transposed(master: Path, semitones: int, output_folder: Path) -> Path
     shifted = audio if semitones == 0 else librosa.effects.pitch_shift(y=audio, sr=sr, n_steps=semitones)
     if not np.isfinite(shifted).all():
         raise RuntimeError("Pitch shifting produced invalid audio.")
+    peak = float(np.max(np.abs(shifted))) if shifted.size else 0.0
+    if peak < 1e-8:
+        raise RuntimeError("The rendered audio is silent.")
+    # Keep a little digital headroom if the pitch-shift algorithm creates overs.
+    if peak > 0.999:
+        shifted = shifted * (0.98 / peak)
     output_folder.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="casa-painii-render-") as work:
         wav = Path(work) / "render.wav"
