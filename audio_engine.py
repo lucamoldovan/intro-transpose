@@ -132,7 +132,9 @@ def _decode_entire_file(path: Path) -> None:
         detail = result.stderr.strip()[-1200:]
         raise ValueError("The MP3 could not be decoded completely." + (f"\n{detail}" if detail else ""))
     match = re.search(r"max_volume:\s*(-inf|[-+]?\d+(?:\.\d+)?)\s*dB", result.stderr)
-    if match and match.group(1) == "-inf":
+    if not match:
+        raise ValueError("The MP3 decoded, but its audio level could not be verified.")
+    if match.group(1) == "-inf":
         raise ValueError("The MP3 is silent.")
 
 
