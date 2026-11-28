@@ -8,7 +8,7 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
 from audio_engine import (
-    KEYS, create_master, detect_key, expected_asset_hash, key_mode_mismatch, master_status,
+    KEYS, asset_id, create_master, detect_key, expected_asset_hash, key_mode_mismatch, master_status,
     read_settings, render_transposed, replace_asset_transaction,
     recover_pending_transaction, transpose_semitones, validate_audio, write_settings,
     sha256_file,
@@ -27,8 +27,11 @@ class MusicPrep:
         self.root.configure(bg="#101722")
         settings = read_settings()
         self.audio_path = Path(settings.get("audio_path", str(DEFAULT_AUDIO))).expanduser()
-        saved_key = settings.get("original_key", "C Major")
+        per_asset = settings.get("asset_keys", {})
+        saved = per_asset.get(asset_id(self.audio_path), {}) if isinstance(per_asset, dict) else {}
+        saved_key = saved.get("key", "C Major")
         self.original_key = tk.StringVar(value=saved_key if saved_key in KEYS else "C Major")
+        self.key_confirmed = bool(saved.get("confirmed")) and saved_key in KEYS
         self.target_key = tk.StringVar(value="D Major")
         self.busy = False
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -96,12 +99,16 @@ class MusicPrep:
         self.detect_button.pack(fill="x")
         self.detect_hint = self._text(lp, "Detection is an estimate. Verify by ear and correct it manually.", 8, "#aab7c7")
         self.detect_hint.pack(anchor="w", pady=(8, 0))
+        self.key_confirm_button = ttk.Button(lp, text="Confirm original key", command=self._confirm_original_key)
+        self.key_confirm_button.pack(fill="x", pady=(8, 0))
+        self.key_confirmation_label = self._text(lp, "", 8, "#ffb45c")
+        self.key_confirmation_label.pack(anchor="w", pady=(5, 0))
         self._text(rp, "SUNDAY'S FIRST SONG", 9, "#aab7c7", True).pack(anchor="w")
         self.target_combo = ttk.Combobox(rp, textvariable=self.target_key, values=KEYS, state="readonly")
         self.target_combo.pack(fill="x", pady=(8, 8))
         self.shift_label = self._text(rp, "", 13, "#f28c28", True)
         self.shift_label.pack(anchor="w", pady=(8, 0))
-        self.original_key.trace_add("write", self._update_shift)
+        self.original_key.trace_add("write", self._on_original_key_changed)
         self.target_key.trace_add("write", self._update_shift)
 
         self._text(outer, "SAFETY", 9, "#f28c28", True).pack(anchor="w", pady=(4, 5))
@@ -135,20 +142,55 @@ class MusicPrep:
         else:
             self.master_status.config(text="No verified master for this MP3. Set one before generating.", fg="#ffb45c")
             self.master_button.config(state="normal", text="Set Original Master…")
+        self._update_key_confirmation()
         self._update_shift()
+
+    def _update_key_confirmation(self):
+        if self.key_confirmed:
+            self.key_confirmation_label.config(text=f"Verified original key: {self.original_key.get()}", fg="#72d69a")
+            self.key_confirm_button.config(text="Original key verified")
+        else:
+            self.key_confirmation_label.config(text="Original key has not been confirmed.", fg="#ffb45c")
+            self.key_confirm_button.config(text="Confirm original key")
+
+    def _on_original_key_changed(self, *_):
+        self.key_confirmed = False
+        self._update_key_confirmation()
+        self._update_shift()
+
+    def _confirm_original_key(self):
+        if not master_status(self.audio_path)[1]:
+            messagebox.showwarning(APP_NAME, "Set the original master before confirming its key.")
+            return
+        try:
+            from audio_engine import key_parts
+            key_parts(self.original_key.get())
+        except ValueError as error:
+            messagebox.showerror(APP_NAME, str(error))
+            return
+        self.key_confirmed = True
+        settings = read_settings()
+        asset_keys = settings.setdefault("asset_keys", {})
+        asset_keys[asset_id(self.audio_path)] = {"key": self.original_key.get(), "confirmed": True}
+        settings["audio_path"] = str(self.audio_path)
+        write_settings(settings)
+        self._update_key_confirmation()
+        self.status.config(text=f"Original key confirmed: {self.original_key.get()}.", fg="#72d69a")
 
     def _choose_file(self):
         selected = filedialog.askopenfilename(title="Select the ProPresenter intro MP3",
                     filetypes=[("MP3 audio", "*.mp3")])
         if selected:
             new_path = Path(selected)
-            if new_path.expanduser().resolve() != self.audio_path.expanduser().resolve():
-                self.original_key.set("C Major")
-                self.detect_hint.config(text="New asset selected. Detect or enter this file's original key.")
             self.audio_path = new_path
             settings = read_settings()
+            asset_keys = settings.get("asset_keys", {})
+            saved = asset_keys.get(asset_id(self.audio_path), {}) if isinstance(asset_keys, dict) else {}
+            saved_key = saved.get("key", "C Major")
+            self.original_key.set(saved_key if saved_key in KEYS else "C Major")
+            self.key_confirmed = bool(saved.get("confirmed")) and saved_key in KEYS
+            self.detect_hint.config(text="Verify this asset's original key. Detection is only a suggestion.")
             settings["audio_path"] = str(self.audio_path)
-            settings["original_key"] = self.original_key.get()
             write_settings(settings)
             self._refresh_path()
 
@@ -198,6 +240,7 @@ class MusicPrep:
         state = "disabled" if busy else "normal"
         self.generate_button.config(state=state)
         self.detect_button.config(state=state)
+        self.key_confirm_button.config(state="disabled" if busy or not master_status(self.audio_path)[1] else "normal")
         self.choose_button.config(state=state)
         self.master_button.config(state="disabled" if busy or master_status(self.audio_path)[1] else "normal")
         self.status.config(text=text, fg="#f2a34b" if busy else "#aab7c7")
@@ -237,12 +280,10 @@ class MusicPrep:
                 return
             key, confidence = result
             self.original_key.set(key)
-            self.detect_hint.config(text=f"Master estimate: {key} · {confidence} confidence. Verify by ear.")
-            settings = read_settings()
-            settings["audio_path"] = str(self.audio_path)
-            settings["original_key"] = key
-            write_settings(settings)
-            self.status.config(text=f"Key detection suggests {key}. Check it before generating.", fg="#72d69a")
+            self.key_confirmed = False
+            self.detect_hint.config(text=f"Master estimate: {key} · {confidence} confidence. Verify by ear, then confirm.")
+            self._update_key_confirmation()
+            self.status.config(text=f"Key detection suggests {key}. Confirm it after checking by ear.", fg="#72d69a")
         self._background(task, done)
 
     def _generate(self):
@@ -252,6 +293,9 @@ class MusicPrep:
             return
         if not manifest:
             messagebox.showerror(APP_NAME, "No verified original master exists. Set the original master first.")
+            return
+        if not self.key_confirmed:
+            messagebox.showwarning(APP_NAME, "Confirm the original key first. Automatic detection is only a suggestion.")
             return
         try:
             original, target = self.original_key.get(), self.target_key.get()
