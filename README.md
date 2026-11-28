@@ -1,23 +1,43 @@
 # Casa Pâinii Music Prep
 
-A local macOS prototype for transposing the Sunday intro MP3 and replacing the existing ProPresenter managed asset at the same path.
+A local macOS desktop app for preparing the Sunday intro and safely replacing the existing ProPresenter-managed MP3 at the same path.
 
-## Features
-- Automatic musical-key estimate using harmonic chroma and major/minor tonal profiles.
-- Manual original-key correction and target-key selection.
-- Semitone calculation using the shortest chromatic interval.
-- Pitch shifting while preserving tempo.
-- MP3 rendering and validation before replacement.
-- Atomic replacement at the same path and filename.
-- A pristine master stored in ~/Library/Application Support/CasaPainiiMusicPrep/Master so weekly renders never transpose last week's output.
+## Current safety model
 
-## Default asset
-~/Desktop/ProPresenter/Media/Assets/intro sound.mp3
+- **Explicit original-master setup:** the app does not silently create a master during the first update. You must confirm that the selected MP3 is the untouched original.
+- **One master per asset path:** each selected ProPresenter asset has its own protected master and manifest under `~/Library/Application Support/CasaPainiiMusicPrep/Masters/`.
+- **No cumulative transposition:** every weekly render starts from that protected master, never from last week's output.
+- **Key detection uses the master:** it cannot accidentally analyze last week's transposed version.
+- **Major/minor guard:** ordinary pitch shifting cannot change major to minor. The app blocks a mode mismatch rather than pretending it can create a different harmony.
+- **External-change detection:** the app hashes the managed asset and stops if it has been changed outside the app since the last verified update.
+- **Validated rendering:** the generated MP3 is checked for readable audio, valid duration, supported channel count and successful decoding before replacement.
+- **Journaled replacement:** the app records the pending output hash before replacing the file. If the app or Mac stops mid-update, the next launch can determine whether to finish or clear the interrupted transaction.
+- **Atomic replacement:** the validated file is staged in the same folder and swapped into place with `os.replace`.
+- **One recovery copy:** before each replacement, the current managed MP3 is copied to `~/Library/Application Support/CasaPainiiMusicPrep/Recovery/`. This is a single rolling recovery file per asset, not a weekly export folder.
+- **No ProPresenter database edits:** the app only replaces the selected MP3 file. ProPresenter may still cache audio already loaded in memory.
 
-Use “Choose MP3…” once if the actual managed asset path differs.
+## Weekly workflow
+
+1. On first setup, choose the actual managed ProPresenter MP3.
+2. Click **Set Original Master** and confirm the file is the untouched original.
+3. Detect the original key from the master, then verify it by ear and correct it if needed.
+4. Choose the key of Sunday's first song.
+5. Click **Generate & Update ProPresenter** and confirm the exact destination.
+6. Verify playback in ProPresenter before service. If it plays the old audio, reload the media or restart ProPresenter and verify again.
+
+## Important music limitation
+
+Pitch shifting moves every note by the same number of semitones. It does not rewrite the harmony. For example, shifting C Major up two semitones produces D Major, not D Minor. The app therefore only allows source and target keys with the same mode. If the intro needs a different mode, it needs a different arrangement or source recording.
+
+The shortest chromatic interval is used. At exactly six semitones, the app consistently chooses +6.
+
+## ProPresenter behavior
+
+Replacing a file at the same path preserves the filesystem path, but it does not guarantee ProPresenter will refresh media already loaded in memory. This must be tested on the actual ProPresenter Mac. The app does not modify ProPresenter's internal database or force a reload.
 
 ## Build on the target Mac
-Build on the Mac that will run the app, so the bundle matches its CPU architecture.
+
+Build on the Mac that will run the app so the bundle matches its CPU architecture.
 
 1. Install Python 3.10–3.12.
 2. Open Terminal in this repository.
@@ -26,21 +46,19 @@ Build on the Mac that will run the app, so the bundle matches its CPU architectu
    chmod +x build_mac.sh
    ./build_mac.sh
    ```
-4. Move dist/Casa Painii Music Prep.app into Applications.
+4. Move `dist/Casa Painii Music Prep.app` into Applications.
+5. On first launch, macOS may ask for access to the Desktop or other protected folders. Grant access to the ProPresenter media folder.
 
-## First Sunday setup
-1. Open the app and click Detect original key.
-2. Treat the result as a suggestion. Intros with pads, modal harmony, sparse notes or changing tonal centers can fool key detection. Verify by ear or with the band.
-3. Correct the original key if necessary.
-4. Choose Sunday's first song key.
-5. Click Generate & Update ProPresenter.
-6. Verify playback in ProPresenter.
+## Tests
 
-## Important ProPresenter note
-Replacing a file at the same path preserves the filesystem path, but ProPresenter may cache media already loaded into memory. This prototype does not modify ProPresenter's internal database or force a media reload. Test whether the running ProPresenter instance picks up the replacement; if it does not, reload the media or restart ProPresenter before service.
+Run the unit tests from the repository root:
 
-## Safety behavior
-The app renders and validates a new MP3 before replacing the managed asset. It keeps one pristine master internally, but does not create weekly backup files. If the original MP3 is replaced manually after first setup, remove the private master only if you intentionally want to establish a new source master.
+```bash
+python -m unittest discover -s tests -v
+```
+
+These tests cover key parsing, semitone calculation, mode mismatch protection and per-file identity. Audio rendering, macOS permissions, PyInstaller packaging and ProPresenter refresh still require testing on the target Mac.
 
 ## Technical stack
-Python, Tkinter, librosa, NumPy, SoundFile and bundled FFmpeg from imageio-ffmpeg.
+
+Python, Tkinter, librosa, NumPy, SoundFile, imageio-ffmpeg and PyInstaller.
