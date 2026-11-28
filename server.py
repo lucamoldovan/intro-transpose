@@ -108,9 +108,17 @@ def key_data(path: Path) -> tuple[dict, str]:
 
 def clear_preview() -> None:
     global preview_path, preview_asset, preview_signature
+    old_preview = preview_path
     preview_path = None
     preview_asset = None
     preview_signature = None
+    if old_preview is not None:
+        try:
+            old_preview.unlink(missing_ok=True)
+            old_preview.parent.rmdir()
+        except OSError:
+            # Cleanup must never interrupt a safe asset operation.
+            pass
 
 
 def choose_native(mode: str) -> list[Path]:
