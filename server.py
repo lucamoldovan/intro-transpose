@@ -2,7 +2,7 @@ from __future__ import annotations
 import os, subprocess, shutil
 from pathlib import Path
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse\nfrom fastapi.staticfiles import StaticFiles
 import audio_engine as e
 from pydantic import BaseModel
 app=FastAPI(title="Casa Pâinii Music Prep")
@@ -137,3 +137,9 @@ def replace():
  preview=None;return {"ok":True,"status":"ProPresenter updated. Recovery copy saved."}
 @app.get("/api/health")
 def health():return {"ok":True}
+
+
+# Serve the built React app from the same local-only FastAPI process.
+WEB_DIST = Path(__file__).parent / "webapp" / "dist"
+if WEB_DIST.is_dir():
+    app.mount("/", StaticFiles(directory=WEB_DIST, html=True), name="web")
