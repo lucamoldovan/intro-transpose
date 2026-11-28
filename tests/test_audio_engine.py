@@ -35,6 +35,7 @@ class KeyMathTests(unittest.TestCase):
         first = asset_id(Path("/tmp/intro.mp3"))
         self.assertEqual(first, asset_id(Path("/tmp/intro.mp3")))
         self.assertNotEqual(first, asset_id(Path("/tmp/other.mp3")))
+        self.assertEqual(asset_id(Path("/tmp/Intro.mp3")), asset_id(Path("/tmp/intro.mp3")))
 
 
 if __name__ == "__main__":
