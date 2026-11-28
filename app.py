@@ -22,8 +22,8 @@ class MusicPrep:
     def __init__(self, root: tk.Tk):
         self.root = root
         self.root.title(APP_NAME)
-        self.root.geometry("760x700")
-        self.root.minsize(680, 650)
+        self.root.geometry("800x820")
+        self.root.minsize(700, 760)
         self.root.configure(bg="#101722")
         settings = read_settings()
         self.audio_path = Path(settings.get("audio_path", str(DEFAULT_AUDIO))).expanduser()
