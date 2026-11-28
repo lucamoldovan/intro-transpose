@@ -177,27 +177,26 @@ def create_master(source: Path) -> tuple[Path, dict]:
         raise FileNotFoundError(f"Audio file not found: {source}")
     validate_audio(source)
     master, manifest_path, _ = paths_for(source)
-    if master.exists() or manifest_path.exists():
-        raise FileExistsError("An original master already exists for this asset. It will not be overwritten.")
+    if master.parent.exists():
+        raise FileExistsError("An original-master folder already exists for this asset. It will not be overwritten.")
 
-    # Hash before and after copying so a concurrent external edit cannot create
-    # a master whose baseline hash describes different bytes than the copy.
+    # Build the master and manifest together in a staging directory, then
+    # atomically publish the complete folder. A crash cannot leave just one
+    # half of the master/manifest pair at the final asset location.
     source_hash_before = sha256_file(source)
-    master.parent.mkdir(parents=True, exist_ok=True)
-    fd, temp_name = tempfile.mkstemp(prefix=".original-", suffix=".mp3", dir=master.parent)
-    os.close(fd)
-    temp = Path(temp_name)
+    MASTER_ROOT.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix=f".{asset_id(source)}-init-", dir=MASTER_ROOT))
+    staged_master = staging / "original.mp3"
+    staged_manifest = staging / "manifest.json"
     try:
-        shutil.copy2(source, temp)
-        validate_audio(temp)
-        copied_hash = sha256_file(temp)
+        shutil.copy2(source, staged_master)
+        validate_audio(staged_master)
+        copied_hash = sha256_file(staged_master)
         source_hash_after = sha256_file(source)
         if copied_hash != source_hash_before or source_hash_after != source_hash_before:
             raise RuntimeError("The selected MP3 changed while its original master was being created. No master was saved.")
         # Read-only by default: accidental edits are caught before use as well.
-        temp.chmod(stat.S_IRUSR | stat.S_IRGRP | stat.S_IROTH)
-        os.replace(temp, master)
-        _fsync_directory(master.parent)
+        staged_master.chmod(stat.S_IRUSR | stat.S_IRGRP | stat.S_IROTH)
         manifest = {
             "version": 1,
             "asset_path": canonical_asset_path(source),
@@ -206,11 +205,13 @@ def create_master(source: Path) -> tuple[Path, dict]:
             "last_output_sha256": None,
             "pending_output_sha256": None,
         }
-        atomic_write_text(manifest_path, json.dumps(manifest, indent=2))
+        atomic_write_text(staged_manifest, json.dumps(manifest, indent=2))
+        os.replace(staging, master.parent)
+        _fsync_directory(MASTER_ROOT)
         return master, manifest
     finally:
-        if temp.exists():
-            temp.unlink()
+        if staging.exists():
+            shutil.rmtree(staging, ignore_errors=True)
 
 
 def master_status(source: Path) -> tuple[Path, dict | None]:
