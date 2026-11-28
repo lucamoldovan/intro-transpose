@@ -128,7 +128,7 @@ def choose_native(mode: str) -> list[Path]:
     if mode == "files":
         script = (
             'set fs to choose file with prompt "Choose ProPresenter MP3 files" '
-            'of type {"mp3"} with multiple selections allowed\n'
+            'of type {"public.mp3"} with multiple selections allowed\n'
             'set out to ""\nrepeat with f in fs\n'
             'set out to out & POSIX path of f & linefeed\nend repeat\nreturn out'
         )
