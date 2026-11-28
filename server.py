@@ -352,7 +352,14 @@ def generate_transposed_preview():
             raise RuntimeError("The ProPresenter MP3 changed outside this app. No update was made.")
 
         semitones = engine.transpose_semitones(original, target)
-        folder = engine.APP_DATA / "Previews" / engine.asset_id(path) / uuid.uuid4().hex
+        preview_root = engine.APP_DATA / "Previews" / engine.asset_id(path)
+        preview_root.mkdir(parents=True, exist_ok=True)
+        for stale in preview_root.iterdir():
+            if stale.is_dir():
+                shutil.rmtree(stale, ignore_errors=True)
+            elif stale.is_file():
+                stale.unlink(missing_ok=True)
+        folder = preview_root / uuid.uuid4().hex
         folder.mkdir(parents=True, exist_ok=False)
         output = folder / "validated-output.mp3"
         if semitones == 0:
