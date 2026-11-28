@@ -1,6 +1,6 @@
 # Casa Pâinii Music Prep
 
-A local macOS desktop app for preparing ProPresenter audio assets and safely replacing a selected managed MP3 at the same path. The app can register multiple MP3s from one or more folders; it never assumes there is only one intro file.
+A local macOS music-preparation app for ProPresenter. This branch includes a React browser interface served by a local Python backend, while the earlier Tkinter desktop prototype remains available. It can register multiple MP3s and safely replace only the selected managed asset at its existing path.
 
 ## Current safety model
 
@@ -33,8 +33,9 @@ The folder scan is non-recursive: it scans the selected folder itself, not neste
 3. Detect the original key from the master, then verify it by ear and correct it if needed.
 4. Click **Confirm original key**. This confirmation is remembered separately for each selected asset.
 5. Choose the key of Sunday's first song.
-6. Click **Generate & Update ProPresenter** and confirm the exact destination. If major/minor mode differs, read the warning and decide whether tonic-only transposition is appropriate.
-7. Verify playback in ProPresenter before service. If it plays the old audio, reload the media or restart ProPresenter and verify again.
+6. Generate a transposed preview. Listen to the original master, then listen to the transposed preview in the browser.
+7. If major/minor mode differs, read the warning and decide whether tonic-only transposition is appropriate. Click **Update ProPresenter** only after you are happy with the preview, then confirm the replacement.
+8. Verify playback in ProPresenter before service. If it plays the old audio, reload the media or restart ProPresenter and verify again.
 
 ## Important music limitation
 
@@ -72,7 +73,7 @@ These tests cover key parsing, semitone calculation, mode mismatch protection, p
 
 ## Technical stack
 
-Python, Tkinter, librosa, NumPy, SoundFile, imageio-ffmpeg and PyInstaller.
+Python, FastAPI, React, TypeScript, Vite, librosa, NumPy, SoundFile and imageio-ffmpeg. The optional desktop prototype also uses Tkinter and PyInstaller.
 
 
 ## Local web app (React + FastAPI)
