@@ -1,148 +1,421 @@
 from __future__ import annotations
-import os, subprocess, shutil
+
+import os
+import shutil
+import subprocess
+import uuid
 from pathlib import Path
+
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-import audio_engine as e
 from pydantic import BaseModel
-app=FastAPI(title="Casa Pâinii Music Prep")
-selected=None
-preview=None
-DEFAULT=Path.home()/"Desktop/ProPresenter/Media/Assets/intro sound.mp3"
-class Pick(BaseModel): mode:str
-class PathBody(BaseModel): path:str
-class KeyBody(BaseModel): path:str; field:str; value:str
-def settings(): return e.read_settings()
-def save(s): e.write_settings(s)
-def current():
- global selected
- if selected is None: selected=Path(settings().get("audio_path",str(DEFAULT))).expanduser()
- return selected
-def require():
- p=current()
- if p.suffix.lower()!=".mp3" or not p.is_file() or p.is_symlink(): raise HTTPException(400,"Selected MP3 is missing or unsupported.")
- return p
-def known():
- s=settings(); out=[]
- candidates=list(s.get("assets",[])) if isinstance(s.get("assets",[]),list) else []
- if s.get("audio_path"): candidates.append(s["audio_path"])
- for x in candidates:
-  try:
-   p=Path(x).expanduser().resolve()
-   if p.suffix.lower()==".mp3" and p.is_file() and p not in out: out.append(p)
-  except (OSError,ValueError,TypeError): pass
- return out
-def keydata(p):
- d=settings().get("asset_keys",{}); x=d.get(e.asset_id(p),{}) if isinstance(d,dict) else {}
- t=settings().get("target_keys",{}); return x,t.get(e.asset_id(p),"D Major")
+
+import audio_engine as engine
+
+app = FastAPI(title="Casa Pâinii Music Prep")
+selected_path: Path | None = None
+preview_path: Path | None = None
+preview_asset: str | None = None
+preview_signature: tuple[str, str, str] | None = None
+DEFAULT_AUDIO = Path.home() / "Desktop/ProPresenter/Media/Assets/intro sound.mp3"
+
+
+class PickRequest(BaseModel):
+    mode: str
+
+
+class PathRequest(BaseModel):
+    path: str
+
+
+class KeyRequest(BaseModel):
+    path: str
+    field: str
+    value: str
+
+
+def settings() -> dict:
+    return engine.read_settings()
+
+
+def save_settings(data: dict) -> None:
+    engine.write_settings(data)
+
+
+def current_path() -> Path:
+    global selected_path
+    if selected_path is None:
+        selected_path = Path(settings().get("audio_path", str(DEFAULT_AUDIO))).expanduser()
+    return selected_path
+
+
+def registered_assets() -> list[Path]:
+    """Return registered, existing MP3s; reject symlinks before resolving them."""
+    saved = settings()
+    candidates = saved.get("assets", [])
+    if not isinstance(candidates, list):
+        candidates = []
+    if saved.get("audio_path"):
+        candidates = [*candidates, saved["audio_path"]]
+
+    result: list[Path] = []
+    for value in candidates:
+        try:
+            candidate = Path(value).expanduser()
+            if candidate.is_symlink() or candidate.suffix.lower() != ".mp3" or not candidate.is_file():
+                continue
+            resolved = candidate.resolve()
+            if resolved not in result:
+                result.append(resolved)
+        except (OSError, TypeError, ValueError):
+            continue
+    return result
+
+
+def require_current() -> Path:
+    path = current_path()
+    if path.is_symlink() or path.suffix.lower() != ".mp3" or not path.is_file():
+        raise HTTPException(400, "The selected MP3 is missing or is not a supported file.")
+    return path.resolve()
+
+
+def key_data(path: Path) -> tuple[dict, str]:
+    saved = settings()
+    asset_key = engine.asset_id(path)
+    original_rows = saved.get("asset_keys", {})
+    target_rows = saved.get("target_keys", {})
+    if not isinstance(original_rows, dict):
+        original_rows = {}
+    if not isinstance(target_rows, dict):
+        target_rows = {}
+    original = original_rows.get(asset_key, {})
+    if not isinstance(original, dict):
+        original = {}
+    return original, target_rows.get(asset_key, "D Major")
+
+
+def clear_preview() -> None:
+    global preview_path, preview_asset, preview_signature
+    preview_path = None
+    preview_asset = None
+    preview_signature = None
+
+
+def choose_native(mode: str) -> list[Path]:
+    if not Path("/usr/bin/osascript").exists():
+        raise HTTPException(501, "The native file picker is supported on macOS only.")
+
+    if mode == "files":
+        script = (
+            'set fs to choose file with prompt "Choose ProPresenter MP3 files" '
+            'of type {"mp3"} with multiple selections allowed\n'
+            'set out to ""\nrepeat with f in fs\n'
+            'set out to out & POSIX path of f & linefeed\nend repeat\nreturn out'
+        )
+    elif mode == "folder":
+        script = (
+            'set f to choose folder with prompt "Choose a ProPresenter media folder"\n'
+            'return POSIX path of f'
+        )
+    else:
+        raise HTTPException(400, "Unsupported file-picker mode.")
+
+    try:
+        result = subprocess.run(
+            ["/usr/bin/osascript", "-e", script],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise HTTPException(408, "The file picker timed out.") from error
+
+    if result.returncode:
+        if "User canceled" in result.stderr:
+            return []
+        raise HTTPException(400, result.stderr.strip() or "The file picker could not be opened.")
+
+    if mode == "files":
+        raw_paths = [Path(line) for line in result.stdout.splitlines() if line.strip()]
+    else:
+        folder = Path(result.stdout.strip())
+        if not folder.is_dir():
+            raise HTTPException(400, "The selected folder could not be accessed.")
+        try:
+            raw_paths = [item for item in folder.iterdir() if item.suffix.lower() == ".mp3"]
+        except OSError as error:
+            raise HTTPException(400, f"Could not scan the selected folder: {error}") from error
+
+    found: list[Path] = []
+    for candidate in raw_paths:
+        try:
+            if candidate.is_symlink() or candidate.suffix.lower() != ".mp3" or not candidate.is_file():
+                continue
+            resolved = candidate.resolve()
+            if resolved not in found:
+                found.append(resolved)
+        except OSError:
+            continue
+    return sorted(found, key=lambda path: path.name.casefold())
+
+
 @app.get("/api/state")
-def state():
- p=current(); rows=known()
- if p.suffix.lower()==".mp3" and p.is_file() and p not in rows: rows.insert(0,p)
- assets=[]
- for x in rows:
-  m,manifest=e.master_status(x); k,t=keydata(x)
-  assets.append({"path":str(x),"name":x.name,"master_ready":bool(manifest),"exists":x.is_file(),"original_key":k.get("key","C Major"),"target_key":t,"key_confirmed":bool(k.get("confirmed"))})
- return {"assets":assets,"selected":str(p),"keys":e.KEYS,"status":"Ready when you are."}
+def get_state():
+    selected = current_path()
+    rows = registered_assets()
+    if not selected.is_symlink() and selected.is_file() and selected.suffix.lower() == ".mp3":
+        resolved_selected = selected.resolve()
+        if resolved_selected not in rows:
+            rows.insert(0, resolved_selected)
+    assets = []
+    for path in rows:
+        _, manifest = engine.master_status(path)
+        original, target = key_data(path)
+        assets.append({
+            "path": str(path),
+            "name": path.name,
+            "exists": path.is_file(),
+            "master_ready": bool(manifest),
+            "original_key": original.get("key", "C Major"),
+            "target_key": target,
+            "key_confirmed": bool(original.get("confirmed")),
+        })
+    selected_value = str(selected.resolve()) if selected.exists() and not selected.is_symlink() else str(selected)
+    return {
+        "assets": assets,
+        "selected": selected_value,
+        "keys": engine.KEYS,
+        "status": "Ready when you are.",
+    }
+
+
 @app.post("/api/assets/choose")
-def choose(body:Pick):
- global selected,preview
- if not Path("/usr/bin/osascript").exists(): raise HTTPException(501,"The native file picker requires macOS.")
- if body.mode=="files": script='set fs to choose file with prompt "Choose ProPresenter MP3 files" of type {"mp3"} with multiple selections allowed\nset out to ""\nrepeat with f in fs\nset out to out & POSIX path of f & linefeed\nend repeat\nreturn out'
- elif body.mode=="folder": script='set f to choose folder with prompt "Choose ProPresenter media folder"\nreturn POSIX path of f'
- else: raise HTTPException(400,"Invalid picker mode.")
- r=subprocess.run(["/usr/bin/osascript","-e",script],capture_output=True,text=True,timeout=120)
- if r.returncode:
-  if "User canceled" in r.stderr: return {"added":0}
-  raise HTTPException(400,r.stderr.strip() or "Picker failed.")
- paths=[Path(x).resolve() for x in (r.stdout.strip().splitlines() if body.mode=="files" else [str(p) for p in Path(r.stdout.strip()).glob("*.mp3")])]
- s=settings(); a=known()
- for x in paths:
-  if x.suffix.lower()==".mp3" and x.is_file() and not x.is_symlink() and x not in a:a.append(x)
- s["assets"]=[str(x) for x in a]
- if paths:
-  selected=next((x for x in paths if x.suffix.lower()==".mp3" and x.is_file()),None)
-  if selected:s["audio_path"]=str(selected)
- save(s);preview=None
- return {"added":len(paths)}
+def choose_assets(request: PickRequest):
+    global selected_path
+    found = choose_native(request.mode)
+    if not found:
+        return {"added": 0}
+
+    existing = registered_assets()
+    for path in found:
+        if path not in existing:
+            existing.append(path)
+
+    saved = settings()
+    saved["assets"] = [str(path) for path in existing]
+    selected_path = found[0]
+    saved["audio_path"] = str(selected_path)
+    save_settings(saved)
+    clear_preview()
+    return {"added": len(found)}
+
+
 @app.post("/api/assets/select")
-def select(b:PathBody):
- global selected,preview
- p=Path(b.path).expanduser().resolve()
- if p not in known(): raise HTTPException(403,"Choose this file using the Add MP3 files or Scan folder buttons.")
- selected=p;preview=None;s=settings();s["audio_path"]=str(p);save(s);return {"ok":True}
+def select_asset(request: PathRequest):
+    global selected_path
+    candidate = Path(request.path).expanduser()
+    if candidate.is_symlink():
+        raise HTTPException(403, "Symbolic-link audio files are not supported.")
+    resolved = candidate.resolve()
+    if resolved not in registered_assets():
+        raise HTTPException(403, "Choose an audio file using Add MP3 files or Scan folder.")
+
+    selected_path = resolved
+    saved = settings()
+    saved["audio_path"] = str(resolved)
+    save_settings(saved)
+    clear_preview()
+    return {"selected": str(resolved)}
+
+
 @app.post("/api/master")
-def master():
- p=require()
- if e.master_status(p)[1]: raise HTTPException(409,"Original master already exists.")
- try:e.create_master(p)
- except Exception as x:raise HTTPException(400,str(x))
- return {"ok":True}
+def create_original_master():
+    path = require_current()
+    if engine.master_status(path)[1]:
+        raise HTTPException(409, "A protected original master already exists for this asset.")
+    try:
+        engine.create_master(path)
+    except Exception as error:
+        raise HTTPException(400, str(error)) from error
+    return {"master_ready": True}
+
+
 @app.post("/api/detect")
-def detect():
- p=require();m,manifest=e.master_status(p)
- if not manifest:raise HTTPException(400,"Set the original master first.")
- try:k,c=e.detect_key(m);return {"key":k,"confidence":c}
- except Exception as x:raise HTTPException(400,str(x))
+def detect_original_key():
+    path = require_current()
+    master, manifest = engine.master_status(path)
+    if not manifest:
+        raise HTTPException(400, "Set the original master first.")
+    try:
+        key, confidence = engine.detect_key(master)
+    except Exception as error:
+        raise HTTPException(400, str(error)) from error
+    return {"key": key, "confidence": confidence}
+
+
 @app.post("/api/keys")
-def keys(b:KeyBody):
- global preview
- p=require()
- if str(p)!=b.path or b.field not in ("original_key","target_key") or b.value not in e.KEYS:raise HTTPException(400,"Invalid key selection.")
- s=settings();aid=e.asset_id(p)
- if b.field=="original_key":s.setdefault("asset_keys",{})[aid]={"key":b.value,"confirmed":False}
- else:s.setdefault("target_keys",{})[aid]=b.value
- save(s);preview=None;return {"ok":True}
+def update_key(request: KeyRequest):
+    path = require_current()
+    if str(path) != request.path:
+        raise HTTPException(409, "The selected audio changed. Refresh and try again.")
+    if request.field not in ("original_key", "target_key") or request.value not in engine.KEYS:
+        raise HTTPException(400, "Invalid musical key selection.")
+
+    saved = settings()
+    asset_key = engine.asset_id(path)
+    if request.field == "original_key":
+        rows = saved.setdefault("asset_keys", {})
+        if not isinstance(rows, dict):
+            rows = {}
+            saved["asset_keys"] = rows
+        rows[asset_key] = {"key": request.value, "confirmed": False}
+    else:
+        rows = saved.setdefault("target_keys", {})
+        if not isinstance(rows, dict):
+            rows = {}
+            saved["target_keys"] = rows
+        rows[asset_key] = request.value
+    save_settings(saved)
+    clear_preview()
+    return {"saved": True}
+
+
 @app.post("/api/keys/confirm")
-def confirm():
- p=require()
- if not e.master_status(p)[1]:raise HTTPException(400,"Set original master first.")
- s=settings();item=s.setdefault("asset_keys",{}).setdefault(e.asset_id(p),{"key":"C Major"});item["confirmed"]=True;save(s);return {"ok":True}
+def confirm_original_key():
+    path = require_current()
+    if not engine.master_status(path)[1]:
+        raise HTTPException(400, "Set the original master first.")
+    saved = settings()
+    rows = saved.setdefault("asset_keys", {})
+    if not isinstance(rows, dict):
+        rows = {}
+        saved["asset_keys"] = rows
+    asset_key = engine.asset_id(path)
+    item = rows.get(asset_key, {})
+    if not isinstance(item, dict) or item.get("key") not in engine.KEYS:
+        raise HTTPException(400, "Choose a valid original key first.")
+    item["confirmed"] = True
+    rows[asset_key] = item
+    save_settings(saved)
+    return {"confirmed": True}
+
+
 @app.get("/api/audio/original")
-def original():
- p=require()
- if p not in known():raise HTTPException(403,"Unregistered audio.")
- m,manifest=e.master_status(p);return FileResponse(m if manifest else p,media_type="audio/mpeg",headers={"Cache-Control":"no-store"})
+def original_audio():
+    path = require_current()
+    if path not in registered_assets():
+        raise HTTPException(403, "The selected audio is not registered.")
+    master, manifest = engine.master_status(path)
+    source = master if manifest else path
+    try:
+        engine.validate_audio(source)
+    except Exception as error:
+        raise HTTPException(400, str(error)) from error
+    return FileResponse(
+        source,
+        media_type="audio/mpeg",
+        filename=path.name,
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 @app.post("/api/transpose")
-def transpose():
- global preview
- p=require();m,manifest=e.master_status(p)
- if not manifest:raise HTTPException(400,"Set the original master first.")
- s=settings();aid=e.asset_id(p);keys=s.get("asset_keys",{}).get(aid,{})
- if not keys.get("confirmed"):raise HTTPException(400,"Confirm the original key first.")
- original=keys.get("key");target=s.get("target_keys",{}).get(aid,"D Major")
- try:
-  warning=e.recover_pending_transaction(p,manifest)
-  if warning and "needs attention" in warning:raise RuntimeError(warning)
-  if e.sha256_file(p)!=e.expected_asset_hash(manifest):raise RuntimeError("The ProPresenter MP3 changed outside this app. No update made.")
-  shift=e.transpose_semitones(original,target)
-  folder=e.APP_DATA/"Previews"/aid;folder.mkdir(parents=True,exist_ok=True)
-  preview=folder/"transposed-preview.mp3"
-  if shift==0:shutil.copy2(m,preview);e.validate_audio(preview)
-  else:e.render_transposed(m,shift,folder);(folder/"validated-output.mp3").replace(preview)
-  return {"preview_url":"/api/audio/preview","status":f"Preview ready · {original} → {target} ({shift:+d} semitones). Listen before updating."}
- except Exception as x:raise HTTPException(400,str(x))
+def generate_transposed_preview():
+    global preview_path, preview_asset, preview_signature
+    clear_preview()
+    path = require_current()
+    master, manifest = engine.master_status(path)
+    if not manifest:
+        raise HTTPException(400, "Set the original master first.")
+
+    original_data, target = key_data(path)
+    if not original_data.get("confirmed"):
+        raise HTTPException(400, "Confirm the original key before transposing.")
+    original = original_data.get("key")
+    if original not in engine.KEYS or target not in engine.KEYS:
+        raise HTTPException(400, "Choose valid original and target keys.")
+
+    try:
+        warning = engine.recover_pending_transaction(path, manifest)
+        if warning and "needs attention" in warning:
+            raise RuntimeError(warning)
+        if engine.sha256_file(path) != engine.expected_asset_hash(manifest):
+            raise RuntimeError("The ProPresenter MP3 changed outside this app. No update was made.")
+
+        semitones = engine.transpose_semitones(original, target)
+        folder = engine.APP_DATA / "Previews" / engine.asset_id(path) / uuid.uuid4().hex
+        folder.mkdir(parents=True, exist_ok=False)
+        output = folder / "validated-output.mp3"
+        if semitones == 0:
+            shutil.copy2(master, output)
+            engine.validate_audio(output)
+        else:
+            output = engine.render_transposed(master, semitones, folder)
+            engine.validate_audio(output)
+
+        preview_path = output
+        preview_asset = str(path)
+        preview_signature = (original, target, manifest["master_sha256"])
+    except Exception as error:
+        clear_preview()
+        raise HTTPException(400, str(error)) from error
+
+    return {
+        "preview_url": "/api/audio/preview",
+        "status": (
+            f"Preview ready · {original} → {target} "
+            f"({semitones:+d} semitones). Listen before updating ProPresenter."
+        ),
+    }
+
+
 @app.get("/api/audio/preview")
-def play_preview():
- if preview is None or not preview.is_file():raise HTTPException(404,"Generate a transposed preview first.")
- return FileResponse(preview,media_type="audio/mpeg",headers={"Cache-Control":"no-store"})
+def transposed_preview_audio():
+    if preview_path is None or not preview_path.is_file():
+        raise HTTPException(404, "Generate a transposed preview first.")
+    return FileResponse(
+        preview_path,
+        media_type="audio/mpeg",
+        filename="transposed-preview.mp3",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 @app.post("/api/replace")
-def replace():
- global preview
- p=require();m,manifest=e.master_status(p)
- if not manifest or preview is None or not preview.is_file():raise HTTPException(400,"Generate a preview first.")
- try:
-  latest=e.master_status(p)[1]
-  if not latest:raise RuntimeError("Protected master is no longer valid.")
-  e.replace_asset_transaction(preview,p,latest)
- except Exception as x:raise HTTPException(400,str(x))
- preview=None;return {"ok":True,"status":"ProPresenter updated. Recovery copy saved."}
+def replace_selected_asset():
+    global preview_path, preview_asset, preview_signature
+    path = require_current()
+    master, manifest = engine.master_status(path)
+    if not manifest or preview_path is None or not preview_path.is_file():
+        raise HTTPException(400, "Generate and listen to a transposed preview first.")
+    if preview_asset != str(path):
+        raise HTTPException(409, "The preview belongs to a different audio file. Generate it again.")
+
+    original_data, target = key_data(path)
+    expected_signature = (original_data.get("key"), target, manifest["master_sha256"])
+    if preview_signature != expected_signature:
+        raise HTTPException(409, "The selected keys or original master changed. Generate a fresh preview.")
+
+    try:
+        latest_manifest = engine.master_status(path)[1]
+        if not latest_manifest:
+            raise RuntimeError("The protected original master is no longer valid.")
+        engine.replace_asset_transaction(preview_path, path, latest_manifest)
+    except Exception as error:
+        raise HTTPException(400, str(error)) from error
+
+    clear_preview()
+    return {"updated": True, "message": "ProPresenter audio updated. Recovery copy saved."}
+
+
 @app.get("/api/health")
-def health():return {"ok":True}
+def health():
+    return {"ok": True, "app": "Casa Pâinii Music Prep"}
 
 
-# Serve the built React app from the same local-only FastAPI process.
+# FastAPI serves the production React build from the same localhost-only server.
 WEB_DIST = Path(__file__).parent / "webapp" / "dist"
 if WEB_DIST.is_dir():
     app.mount("/", StaticFiles(directory=WEB_DIST, html=True), name="web")
