@@ -317,7 +317,7 @@ def confirm_original_key():
         item = {}
     original_key = item.get("key", "C Major")
     if original_key not in engine.KEYS:
-        raise HTTPException(400, "Choose a valid original key first.")
+        original_key = "C Major"
     item["key"] = original_key
     item["confirmed"] = True
     rows[asset_key] = item
