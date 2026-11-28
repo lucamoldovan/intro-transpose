@@ -58,6 +58,9 @@ def registered_assets() -> list[Path]:
         candidates = []
     if saved.get("audio_path"):
         candidates = [*candidates, saved["audio_path"]]
+    selected = current_path()
+    if selected:
+        candidates.append(str(selected))
 
     result: list[Path] = []
     for value in candidates:
@@ -92,7 +95,12 @@ def key_data(path: Path) -> tuple[dict, str]:
     original = original_rows.get(asset_key, {})
     if not isinstance(original, dict):
         original = {}
-    return original, target_rows.get(asset_key, "D Major")
+    if original.get("key") not in engine.KEYS:
+        original = {"key": "C Major", "confirmed": False}
+    target = target_rows.get(asset_key, "D Major")
+    if target not in engine.KEYS:
+        target = "D Major"
+    return original, target
 
 
 def clear_preview() -> None:
@@ -316,7 +324,6 @@ def original_audio():
     return FileResponse(
         source,
         media_type="audio/mpeg",
-        filename=path.name,
         headers={"Cache-Control": "no-store"},
     )
 
@@ -378,7 +385,6 @@ def transposed_preview_audio():
     return FileResponse(
         preview_path,
         media_type="audio/mpeg",
-        filename="transposed-preview.mp3",
         headers={"Cache-Control": "no-store"},
     )
 
