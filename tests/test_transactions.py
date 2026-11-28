@@ -122,6 +122,31 @@ class AssetTransactionTests(unittest.TestCase):
                 self.assertAlmostEqual(left, 440.0 * (2.0 ** (2.0 / 12.0)), delta=8.0)
                 self.assertAlmostEqual(right, 330.0 * (2.0 ** (2.0 / 12.0)), delta=8.0)
 
+    def test_key_detection_identifies_a_clear_synthetic_c_major_progression(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            sample_rate = 22050
+            chords = (
+                (261.63, 329.63, 392.00),  # C major
+                (174.61, 220.00, 261.63),  # F major
+                (196.00, 246.94, 293.66),  # G major
+                (261.63, 329.63, 392.00),  # C major
+                (261.63, 329.63, 392.00),  # C major
+                (174.61, 220.00, 261.63),  # F major
+            )
+            segments = []
+            time = np.arange(sample_rate * 2, dtype=np.float32) / sample_rate
+            for chord in chords:
+                segment = sum(np.sin(2 * np.pi * frequency * time) for frequency in chord)
+                segments.append((segment * 0.1).astype(np.float32))
+            wav = root / "c-major.wav"
+            mp3 = root / "c-major.mp3"
+            sf.write(wav, np.concatenate(segments), sample_rate)
+            engine.encode_mp3(wav, mp3)
+            key, confidence = engine.detect_key(mp3)
+            self.assertEqual(key, "C Major")
+            self.assertEqual(confidence, "Higher")
+
     def test_audio_with_silent_leadin_is_not_misclassified_as_silent(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
