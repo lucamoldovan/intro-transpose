@@ -10,7 +10,7 @@ A local macOS desktop app for preparing the Sunday intro and safely replacing th
 - **Key detection uses the master:** it cannot accidentally analyze last week's transposed version.
 - **Major/minor warning:** ordinary pitch shifting moves the tonic but preserves the original harmony/mode. If the target mode differs, the app explains the limitation and asks for explicit confirmation rather than silently pretending to change the arrangement.
 - **External-change detection:** the app hashes the managed asset and stops if it has been changed outside the app since the last verified update.
-- **Validated rendering:** the generated MP3 is checked for readable audio, valid duration, supported channel count and successful decoding before replacement.
+- **Validated rendering:** the generated MP3 is checked for readable audio, valid duration, supported channel count and successful decoding before replacement. If pitch shifting creates a digital peak, the render receives only the gain reduction needed to keep headroom and avoid clipping.
 - **Journaled replacement:** the app records the pending output hash before replacing the file. If the app or Mac stops mid-update, the next launch can determine whether to finish or clear the interrupted transaction.
 - **Atomic replacement:** the validated file is staged in the same folder and swapped into place with `os.replace`.
 - **One recovery copy:** before each replacement, the current managed MP3 is copied to `~/Library/Application Support/CasaPainiiMusicPrep/Recovery/`. This is a single rolling recovery file per asset, not a weekly export folder.
