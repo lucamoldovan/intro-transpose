@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import librosa
 import numpy as np
 import soundfile as sf
 
@@ -11,15 +12,23 @@ import audio_engine as engine
 
 
 class AssetTransactionTests(unittest.TestCase):
-    def make_mp3(self, folder: Path, name: str, frequency: float) -> Path:
+    def make_mp3(self, folder: Path, name: str, frequency: float, duration: float = 3.0) -> Path:
         sample_rate = 44100
-        time = np.arange(sample_rate * 3, dtype=np.float32) / sample_rate
+        time = np.arange(int(sample_rate * duration), dtype=np.float32) / sample_rate
         audio = 0.25 * np.sin(2 * np.pi * frequency * time)
         wav = folder / (name + ".wav")
         mp3 = folder / (name + ".mp3")
         sf.write(wav, audio, sample_rate)
         engine.encode_mp3(wav, mp3)
         return mp3
+
+    def dominant_frequency(self, audio: np.ndarray, sample_rate: int) -> float:
+        audio = np.asarray(audio, dtype=np.float64)
+        audio = audio - np.mean(audio)
+        window = np.hanning(len(audio))
+        spectrum = np.abs(np.fft.rfft(audio * window))
+        frequencies = np.fft.rfftfreq(len(audio), 1 / sample_rate)
+        return float(frequencies[int(np.argmax(spectrum))])
 
     def test_master_is_separate_and_replacement_keeps_recovery_copy(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -48,14 +57,14 @@ class AssetTransactionTests(unittest.TestCase):
             folder_a.mkdir()
             folder_b.mkdir()
             with patch.object(engine, "MASTER_ROOT", masters), patch.object(engine, "BACKUP_ROOT", recovery):
-                asset_a = self.make_mp3(folder_a, "intro.mp3", 440)
-                asset_b = self.make_mp3(folder_b, "intro.mp3", 523)
+                asset_a = self.make_mp3(folder_a, "intro", 440)
+                asset_b = self.make_mp3(folder_b, "intro", 523)
                 master_a, manifest_a = engine.create_master(asset_a)
                 master_b, manifest_b = engine.create_master(asset_b)
                 self.assertNotEqual(master_a, master_b)
                 self.assertNotEqual(engine.asset_id(asset_a), engine.asset_id(asset_b))
                 self.assertNotEqual(manifest_a["master_sha256"], manifest_b["master_sha256"])
-                output = self.make_mp3(root, "rendered.mp3", 659)
+                output = self.make_mp3(root, "rendered", 659)
                 engine.replace_asset_transaction(output, asset_a, manifest_a)
                 self.assertEqual(engine.sha256_file(asset_b), manifest_b["baseline_asset_sha256"])
                 self.assertTrue(master_a.is_file())
@@ -73,6 +82,57 @@ class AssetTransactionTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "changed since the app last verified"):
                     engine.atomic_replace(replacement, destination, engine.expected_asset_hash(manifest))
                 self.assertEqual(engine.sha256_file(destination), changed_hash)
+
+    def test_render_transposed_changes_pitch_and_preserves_timing(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            with patch.object(engine, "MASTER_ROOT", root / "Masters"), patch.object(engine, "BACKUP_ROOT", root / "Recovery"):
+                source = self.make_mp3(root, "original", 440, duration=8.0)
+                master, _ = engine.create_master(source)
+                output = engine.render_transposed(master, 3, root / "render")
+                info = engine.validate_audio(output)
+                rendered, sample_rate = librosa.load(str(output), sr=None, mono=True)
+                measured = self.dominant_frequency(rendered, sample_rate)
+                expected = 440.0 * (2.0 ** (3.0 / 12.0))
+                self.assertAlmostEqual(measured, expected, delta=8.0)
+                self.assertAlmostEqual(info["duration"], 8.0, delta=0.20)
+
+    def test_render_preserves_stereo_channels(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            sample_rate = 44100
+            time = np.arange(sample_rate * 8, dtype=np.float32) / sample_rate
+            stereo = np.column_stack((
+                0.2 * np.sin(2 * np.pi * 440 * time),
+                0.2 * np.sin(2 * np.pi * 330 * time),
+            ))
+            wav = root / "stereo.wav"
+            source = root / "stereo.mp3"
+            sf.write(wav, stereo, sample_rate)
+            engine.encode_mp3(wav, source)
+            with patch.object(engine, "MASTER_ROOT", root / "Masters"), patch.object(engine, "BACKUP_ROOT", root / "Recovery"):
+                master, _ = engine.create_master(source)
+                output = engine.render_transposed(master, 2, root / "render")
+                info = engine.validate_audio(output)
+                self.assertEqual(info["channels"], 2)
+                decoded, sr = librosa.load(str(output), sr=None, mono=False)
+                self.assertEqual(decoded.shape[0], 2)
+                left = self.dominant_frequency(decoded[0], sr)
+                right = self.dominant_frequency(decoded[1], sr)
+                self.assertAlmostEqual(left, 440.0 * (2.0 ** (2.0 / 12.0)), delta=8.0)
+                self.assertAlmostEqual(right, 330.0 * (2.0 ** (2.0 / 12.0)), delta=8.0)
+
+    def test_master_manifest_detects_corrupt_hash(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            with patch.object(engine, "MASTER_ROOT", root / "Masters"), patch.object(engine, "BACKUP_ROOT", root / "Recovery"):
+                source = self.make_mp3(root, "managed-intro", 440)
+                master, manifest = engine.create_master(source)
+                self.assertEqual(master.stat().st_mode & 0o222, 0)
+                _, manifest_path, _ = engine.paths_for(source)
+                manifest["master_sha256"] = "not-a-hash"
+                manifest_path.write_text(__import__("json").dumps(manifest), encoding="utf-8")
+                self.assertIsNone(engine.master_status(source)[1])
 
 
 if __name__ == "__main__":
