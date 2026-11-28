@@ -32,7 +32,7 @@ class WebServerTests(unittest.TestCase):
         selected = Path("/tmp/casa-painii-test-intro.mp3")
         with patch.object(server, "settings", return_value={}):
             original, target = server.key_data(selected)
-        self.assertEqual(original, {})
+        self.assertEqual(original, {"key": "C Major", "confirmed": False})
         self.assertEqual(target, "D Major")
 
 
