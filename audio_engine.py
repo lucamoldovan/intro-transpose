@@ -1,10 +1,12 @@
-"""Safe audio and file operations for Casa Painii Music Prep."""
+"""Safe audio processing and transactional file operations for Casa Painii Music Prep."""
 from __future__ import annotations
 
 import hashlib
 import json
 import os
+import re
 import shutil
+import stat
 import subprocess
 import tempfile
 from pathlib import Path
@@ -22,6 +24,7 @@ NOTES = ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "
 KEYS = [f"{n} Major" for n in NOTES] + [f"{n} Minor" for n in NOTES]
 MAJOR_PROFILE = np.array([6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88])
 MINOR_PROFILE = np.array([6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17])
+_HASH_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 def canonical_asset_path(path: Path) -> str:
@@ -68,9 +71,28 @@ def atomic_write_text(destination: Path, text: str) -> None:
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temp_name, destination)
+        _fsync_directory(destination.parent)
     finally:
         if os.path.exists(temp_name):
             os.unlink(temp_name)
+
+
+def _fsync_directory(folder: Path) -> None:
+    try:
+        fd = os.open(folder, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError:
+        # Some filesystems do not support syncing directory descriptors.
+        pass
+
+
+def _validate_hash(value: object, label: str) -> str:
+    if not isinstance(value, str) or not _HASH_RE.fullmatch(value):
+        raise ValueError(f"The original-master manifest has an invalid {label}.")
+    return value
 
 
 def key_parts(key: str) -> tuple[int, str]:
@@ -95,18 +117,42 @@ def transpose_semitones(source_key: str, target_key: str) -> int:
     return (target_note - source_note + 6) % 12 - 6
 
 
+def _decode_entire_file(path: Path) -> None:
+    """Ask FFmpeg to decode the entire stream, not just an initial sample."""
+    ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+    command = [
+        ffmpeg, "-nostdin", "-hide_banner", "-v", "error", "-xerror",
+        "-i", str(path), "-map", "0:a:0", "-f", "null", "-"
+    ]
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=300)
+    except subprocess.TimeoutExpired as error:
+        raise ValueError("Audio validation timed out while decoding the complete MP3.") from error
+    if result.returncode:
+        detail = result.stderr.strip()[-1200:]
+        raise ValueError("The MP3 could not be decoded completely." + (f"\n{detail}" if detail else ""))
+
+
 def validate_audio(path: Path, minimum_bytes: int = 1024) -> dict:
     path = Path(path)
     if not path.is_file() or path.stat().st_size < minimum_bytes:
         raise ValueError("The audio file is missing or unexpectedly small.")
-    info = sf.info(str(path))
+    try:
+        info = sf.info(str(path))
+    except (RuntimeError, OSError) as error:
+        raise ValueError("The file is not a readable audio stream.") from error
     if info.frames < 1 or info.samplerate < 8000 or info.channels not in (1, 2):
         raise ValueError("Audio must be a valid mono or stereo file with a usable sample rate.")
     if info.duration <= 0 or info.duration > 3600:
         raise ValueError("Audio duration is invalid or longer than one hour.")
+    _decode_entire_file(path)
+    # Also inspect decoded samples for NaN/Inf and silence. FFmpeg above verifies
+    # the complete stream; this sample check keeps validation reasonably fast.
     probe, _ = librosa.load(str(path), sr=None, mono=False, duration=min(5.0, info.duration))
     if probe.size == 0 or not np.isfinite(probe).all():
-        raise ValueError("The audio container is readable, but its audio data cannot be decoded.")
+        raise ValueError("The audio container is readable, but its audio data contains invalid samples.")
+    if float(np.max(np.abs(probe))) < 1e-8:
+        raise ValueError("The audio appears to be silent.")
     return {"duration": float(info.duration), "sample_rate": int(info.samplerate),
             "channels": int(info.channels), "frames": int(info.frames)}
 
@@ -132,6 +178,10 @@ def create_master(source: Path) -> tuple[Path, dict]:
     master, manifest_path, _ = paths_for(source)
     if master.exists() or manifest_path.exists():
         raise FileExistsError("An original master already exists for this asset. It will not be overwritten.")
+
+    # Hash before and after copying so a concurrent external edit cannot create
+    # a master whose baseline hash describes different bytes than the copy.
+    source_hash_before = sha256_file(source)
     master.parent.mkdir(parents=True, exist_ok=True)
     fd, temp_name = tempfile.mkstemp(prefix=".original-", suffix=".mp3", dir=master.parent)
     os.close(fd)
@@ -139,14 +189,21 @@ def create_master(source: Path) -> tuple[Path, dict]:
     try:
         shutil.copy2(source, temp)
         validate_audio(temp)
-        source_hash = sha256_file(temp)
+        copied_hash = sha256_file(temp)
+        source_hash_after = sha256_file(source)
+        if copied_hash != source_hash_before or source_hash_after != source_hash_before:
+            raise RuntimeError("The selected MP3 changed while its original master was being created. No master was saved.")
+        # Read-only by default: accidental edits are caught before use as well.
+        temp.chmod(stat.S_IRUSR | stat.S_IRGRP | stat.S_IROTH)
         os.replace(temp, master)
+        _fsync_directory(master.parent)
         manifest = {
             "version": 1,
             "asset_path": canonical_asset_path(source),
-            "master_sha256": source_hash,
-            "baseline_asset_sha256": sha256_file(source),
+            "master_sha256": copied_hash,
+            "baseline_asset_sha256": source_hash_before,
             "last_output_sha256": None,
+            "pending_output_sha256": None,
         }
         atomic_write_text(manifest_path, json.dumps(manifest, indent=2))
         return master, manifest
@@ -158,11 +215,24 @@ def create_master(source: Path) -> tuple[Path, dict]:
 def master_status(source: Path) -> tuple[Path, dict | None]:
     master, manifest_path, _ = paths_for(Path(source))
     manifest = load_manifest(manifest_path)
-    if not master.is_file() or not manifest:
+    if not master.is_file() or not isinstance(manifest, dict):
         return master, None
-    if manifest.get("asset_path") != canonical_asset_path(source):
-        return master, None
-    if sha256_file(master) != manifest.get("master_sha256"):
+    try:
+        if manifest.get("version") != 1:
+            return master, None
+        if manifest.get("asset_path") != canonical_asset_path(source):
+            return master, None
+        _validate_hash(manifest.get("master_sha256"), "master hash")
+        _validate_hash(manifest.get("baseline_asset_sha256"), "baseline asset hash")
+        last_output = manifest.get("last_output_sha256")
+        if last_output is not None:
+            _validate_hash(last_output, "last output hash")
+        pending = manifest.get("pending_output_sha256")
+        if pending is not None:
+            _validate_hash(pending, "pending output hash")
+        if sha256_file(master) != manifest["master_sha256"]:
+            return master, None
+    except (OSError, ValueError, KeyError):
         return master, None
     return master, manifest
 
@@ -181,9 +251,9 @@ def detect_key(audio_path: Path) -> tuple[str, str]:
     profile = (profile - profile.mean()) / (profile.std() + 1e-9)
     candidates = []
     for mode, template in (("Major", MAJOR_PROFILE), ("Minor", MINOR_PROFILE)):
-        template = (template - template.mean()) / (template.std() + 1e-9)
+        normalized = (template - template.mean()) / (template.std() + 1e-9)
         for tonic in range(12):
-            score = float(np.corrcoef(profile, np.roll(template, tonic))[0, 1])
+            score = float(np.corrcoef(profile, np.roll(normalized, tonic))[0, 1])
             if np.isfinite(score):
                 candidates.append((score, f"{NOTES[tonic]} {mode}"))
     candidates.sort(reverse=True)
@@ -191,44 +261,72 @@ def detect_key(audio_path: Path) -> tuple[str, str]:
         raise ValueError("Key detection could not find a reliable tonal profile.")
     best_score, best_key = candidates[0]
     gap = best_score - candidates[1][0]
+    # This is a relative template-score margin, not a calibrated probability.
     confidence = "Higher" if gap >= 0.08 else "Medium" if gap >= 0.035 else "Low"
     return best_key, confidence
 
 
 def encode_mp3(wav_path: Path, mp3_path: Path) -> None:
     ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
-    command = [ffmpeg, "-y", "-nostdin", "-hide_banner", "-loglevel", "error",
-               "-i", str(wav_path), "-map_metadata", "-1", "-codec:a", "libmp3lame",
-               "-q:a", "2", str(mp3_path)]
-    result = subprocess.run(command, capture_output=True, text=True, timeout=300)
+    command = [
+        ffmpeg, "-y", "-nostdin", "-hide_banner", "-loglevel", "error",
+        "-i", str(wav_path), "-map_metadata", "-1", "-map", "0:a:0",
+        "-codec:a", "libmp3lame", "-q:a", "2", str(mp3_path)
+    ]
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=300)
+    except subprocess.TimeoutExpired as error:
+        raise RuntimeError("MP3 encoding timed out.") from error
     if result.returncode:
         raise RuntimeError(result.stderr.strip()[-1200:] or "MP3 encoding failed.")
 
 
 def render_transposed(master: Path, semitones: int, output_folder: Path) -> Path:
-    validate_audio(master)
+    original_info = validate_audio(master)
+    if isinstance(semitones, bool) or not isinstance(semitones, int) or not -12 <= semitones <= 12:
+        raise ValueError("The pitch shift must be a whole number between -12 and +12 semitones.")
     audio, sr = librosa.load(str(master), sr=None, mono=False)
-    if not np.isfinite(audio).all():
-        raise ValueError("The original audio contains invalid samples.")
-    shifted = audio if semitones == 0 else librosa.effects.pitch_shift(y=audio, sr=sr, n_steps=semitones)
+    if audio.size == 0 or not np.isfinite(audio).all():
+        raise ValueError("The original audio contains invalid or empty samples.")
+    shifted = audio if semitones == 0 else librosa.effects.pitch_shift(
+        y=audio, sr=sr, n_steps=semitones, axis=-1
+    )
     if not np.isfinite(shifted).all():
         raise RuntimeError("Pitch shifting produced invalid audio.")
     peak = float(np.max(np.abs(shifted))) if shifted.size else 0.0
     if peak < 1e-8:
         raise RuntimeError("The rendered audio is silent.")
-    # Keep a little digital headroom if the pitch-shift algorithm creates overs.
-    if peak > 0.999:
-        shifted = shifted * (0.98 / peak)
+    # Keep codec headroom rather than waiting until the PCM signal is already
+    # at full scale. This also reduces the chance of lossy MP3 inter-sample overs.
+    if peak > 0.95:
+        shifted = shifted * (0.95 / peak)
+
     output_folder.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="casa-painii-render-") as work:
         wav = Path(work) / "render.wav"
         mp3 = Path(work) / "render.mp3"
         sf.write(str(wav), shifted.T if shifted.ndim == 2 else shifted, sr, subtype="PCM_24")
         encode_mp3(wav, mp3)
-        rendered = validate_audio(mp3)
-        original = validate_audio(master)
-        if abs(rendered["duration"] - original["duration"]) > max(1.0, original["duration"] * 0.02):
+        rendered_info = validate_audio(mp3)
+        tolerance = max(0.20, original_info["duration"] * 0.005)
+        if abs(rendered_info["duration"] - original_info["duration"]) > tolerance:
             raise RuntimeError("Rendered audio duration changed unexpectedly; original asset was not touched.")
+
+        # Check the decoded lossy output too: MP3 encoding can create small
+        # reconstruction peaks that were not present in the WAV input.
+        decoded, _ = librosa.load(str(mp3), sr=None, mono=False)
+        decoded_peak = float(np.max(np.abs(decoded))) if decoded.size else 0.0
+        if not np.isfinite(decoded_peak) or decoded_peak < 1e-8:
+            raise RuntimeError("The encoded MP3 is silent or contains invalid samples.")
+        if decoded_peak > 0.999:
+            corrected = decoded * (0.98 / decoded_peak)
+            sf.write(str(wav), corrected.T if corrected.ndim == 2 else corrected, sr, subtype="PCM_24")
+            encode_mp3(wav, mp3)
+            validate_audio(mp3)
+            decoded_check, _ = librosa.load(str(mp3), sr=None, mono=False)
+            if not np.isfinite(decoded_check).all() or float(np.max(np.abs(decoded_check))) > 0.999:
+                raise RuntimeError("The encoded MP3 still exceeds the safe peak ceiling.")
+
         final = output_folder / "validated-output.mp3"
         shutil.copy2(mp3, final)
         return final
@@ -238,45 +336,74 @@ def atomic_replace(source: Path, destination: Path, expected_current_hash: str) 
     source, destination = Path(source), Path(destination).expanduser()
     if destination.is_symlink():
         raise ValueError("The selected ProPresenter asset is a symbolic link. Replacement was stopped for safety.")
+    if source.is_symlink():
+        raise ValueError("The replacement audio is a symbolic link. Replacement was stopped for safety.")
+    if source.suffix.lower() != ".mp3" or destination.suffix.lower() != ".mp3":
+        raise ValueError("Only MP3-to-MP3 replacement is supported.")
+    if not source.is_file():
+        raise FileNotFoundError(f"Replacement audio does not exist: {source}")
     if not destination.is_file():
         raise FileNotFoundError(f"ProPresenter asset does not exist: {destination}")
-    if source.resolve() == destination.resolve():
-        raise ValueError("The source and destination cannot be the same file.")
+    try:
+        if os.path.samefile(source, destination):
+            raise ValueError("The source and destination cannot be the same file.")
+    except FileNotFoundError:
+        raise FileNotFoundError("The replacement source or destination disappeared.") from None
     if not os.access(destination.parent, os.W_OK):
         raise PermissionError(f"No write permission for folder: {destination.parent}")
+    _validate_hash(expected_current_hash, "expected current asset hash")
+    validate_audio(source)
+    source_hash = sha256_file(source)
     current_hash = sha256_file(destination)
     if current_hash != expected_current_hash:
         raise RuntimeError(
             "The ProPresenter MP3 has changed since the app last verified it. "
             "Nothing was replaced. Check the file before continuing."
         )
+
     backup = BACKUP_ROOT / asset_id(destination) / "last-known-good.mp3"
     backup.parent.mkdir(parents=True, exist_ok=True)
-    backup_temp = backup.with_suffix(".tmp")
-    shutil.copy2(destination, backup_temp)
-    validate_audio(backup_temp)
-    os.replace(backup_temp, backup)
-
-    fd, temp_name = tempfile.mkstemp(prefix=".intro-transpose-", suffix=".mp3", dir=destination.parent)
-    os.close(fd)
+    backup_temp = backup.with_name(backup.name + ".tmp")
     try:
-        shutil.copy2(source, temp_name)
-        validate_audio(Path(temp_name))
-        with open(temp_name, "rb") as stream:
-            os.fsync(stream.fileno())
-        os.replace(temp_name, destination)
+        shutil.copy2(destination, backup_temp)
+        validate_audio(backup_temp)
+        if sha256_file(backup_temp) != current_hash:
+            raise RuntimeError("The recovery copy does not match the current ProPresenter asset. Replacement was stopped.")
+        # Detect a concurrent edit that happened during the backup operation.
+        if sha256_file(destination) != expected_current_hash:
+            raise RuntimeError("The ProPresenter MP3 changed while its recovery copy was being made. Nothing was replaced.")
+        os.replace(backup_temp, backup)
+        _fsync_directory(backup.parent)
+
+        fd, temp_name = tempfile.mkstemp(prefix=".intro-transpose-", suffix=".mp3", dir=destination.parent)
+        os.close(fd)
+        staged = Path(temp_name)
         try:
-            dir_fd = os.open(destination.parent, os.O_RDONLY)
-            try:
-                os.fsync(dir_fd)
-            finally:
-                os.close(dir_fd)
-        except OSError:
-            pass
+            shutil.copy2(source, staged)
+            validate_audio(staged)
+            if sha256_file(staged) != source_hash:
+                raise RuntimeError("The rendered MP3 changed while it was being staged. Nothing was replaced.")
+            # Preserve the destination's access permissions while retaining the
+            # newly-rendered file's timestamp so media software can notice it.
+            staged.chmod(stat.S_IMODE(destination.stat().st_mode))
+            with staged.open("rb") as stream:
+                os.fsync(stream.fileno())
+            # Last possible check before the atomic swap.
+            if sha256_file(destination) != expected_current_hash:
+                raise RuntimeError("The ProPresenter MP3 changed immediately before replacement. Nothing was replaced.")
+            os.replace(staged, destination)
+            _fsync_directory(destination.parent)
+        finally:
+            if staged.exists():
+                staged.unlink()
     finally:
-        if os.path.exists(temp_name):
-            os.unlink(temp_name)
-    return sha256_file(destination), str(backup)
+        if backup_temp.exists():
+            backup_temp.unlink()
+
+    output_hash = sha256_file(destination)
+    if output_hash != source_hash:
+        raise RuntimeError("The replaced MP3 does not match the validated render. Restore the recovery copy before continuing.")
+    return output_hash, str(backup)
 
 
 def update_manifest(path: Path, manifest: dict, output_hash: str) -> None:
@@ -286,7 +413,10 @@ def update_manifest(path: Path, manifest: dict, output_hash: str) -> None:
 
 
 def expected_asset_hash(manifest: dict) -> str:
-    return manifest.get("last_output_sha256") or manifest["baseline_asset_sha256"]
+    last_output = manifest.get("last_output_sha256")
+    return _validate_hash(last_output, "last output hash") if last_output else _validate_hash(
+        manifest.get("baseline_asset_sha256"), "baseline asset hash"
+    )
 
 
 def recover_pending_transaction(destination: Path, manifest: dict) -> str | None:
@@ -294,6 +424,7 @@ def recover_pending_transaction(destination: Path, manifest: dict) -> str | None
     pending = manifest.get("pending_output_sha256")
     if not pending:
         return None
+    _validate_hash(pending, "pending output hash")
     current = sha256_file(destination) if Path(destination).is_file() else None
     if current == pending:
         manifest["last_output_sha256"] = pending
@@ -310,7 +441,9 @@ def recover_pending_transaction(destination: Path, manifest: dict) -> str | None
 
 
 def replace_asset_transaction(source: Path, destination: Path, manifest: dict) -> tuple[str, str]:
-    """Journal intent before replacing; recover_pending_transaction resolves crashes."""
+    """Journal intent before replacing; recovery resolves crashes around the atomic swap."""
+    if manifest.get("asset_path") != canonical_asset_path(destination):
+        raise ValueError("The original-master manifest does not belong to this ProPresenter asset.")
     source_hash = sha256_file(source)
     _, manifest_path, _ = paths_for(destination)
     manifest["pending_output_sha256"] = source_hash
