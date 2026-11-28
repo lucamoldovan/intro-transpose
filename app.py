@@ -140,8 +140,10 @@ class MusicPrep:
             if warning:
                 self.status.config(text=warning, fg="#ffb45c")
         else:
+            self.key_confirmed = False
             self.master_status.config(text="No verified master for this MP3. Set one before generating.", fg="#ffb45c")
             self.master_button.config(state="normal", text="Set Original Master…")
+            self.key_confirm_button.config(state="disabled")
         self._update_key_confirmation()
         self._update_shift()
 
@@ -170,7 +172,10 @@ class MusicPrep:
             return
         self.key_confirmed = True
         settings = read_settings()
-        asset_keys = settings.setdefault("asset_keys", {})
+        asset_keys = settings.get("asset_keys")
+        if not isinstance(asset_keys, dict):
+            asset_keys = {}
+            settings["asset_keys"] = asset_keys
         asset_keys[asset_id(self.audio_path)] = {"key": self.original_key.get(), "confirmed": True}
         settings["audio_path"] = str(self.audio_path)
         write_settings(settings)
