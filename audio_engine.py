@@ -114,7 +114,7 @@ def transpose_semitones(source_key: str, target_key: str) -> int:
     target_note, _ = key_parts(target_key)
     # Pitch shifting moves the tonic but preserves the source harmony/mode.
     # At a tritone both directions are equally short; choose +6 consistently.
-    return (target_note - source_note + 6) % 12 - 6
+    return (target_note - source_note + 5) % 12 - 5
 
 
 def _decode_entire_file(path: Path) -> None:
@@ -154,8 +154,8 @@ def validate_audio(path: Path, minimum_bytes: int = 1024) -> dict:
     if info.duration <= 0 or info.duration > 3600:
         raise ValueError("Audio duration is invalid or longer than one hour.")
     _decode_entire_file(path)
-    # Also inspect decoded samples for NaN/Inf and silence. FFmpeg above verifies
-    # the complete stream; this sample check keeps validation reasonably fast.
+    # Also inspect decoded samples for NaN/Inf. FFmpeg above verifies the
+    # complete stream; this sample check keeps validation reasonably fast.
     probe, _ = librosa.load(str(path), sr=None, mono=False, duration=min(5.0, info.duration))
     if probe.size == 0 or not np.isfinite(probe).all():
         raise ValueError("The audio container is readable, but its audio data contains invalid samples.")
