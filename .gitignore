@@ -5,3 +5,7 @@ __pycache__/
 *.py[cod]
 .DS_Store
 *.spec
+
+# React web app build artifacts
+webapp/node_modules/
+webapp/dist/
