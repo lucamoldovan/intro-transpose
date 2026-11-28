@@ -27,6 +27,18 @@ class MusicPrep:
         self.root.configure(bg="#101722")
         settings = read_settings()
         self.audio_path = Path(settings.get("audio_path", str(DEFAULT_AUDIO))).expanduser()
+        raw_assets = settings.get("assets", [])
+        self.asset_paths = []
+        if isinstance(raw_assets, list):
+            for item in raw_assets:
+                try:
+                    candidate = Path(item).expanduser()
+                    if candidate.suffix.lower() == ".mp3" and candidate not in self.asset_paths:
+                        self.asset_paths.append(candidate)
+                except (TypeError, ValueError):
+                    pass
+        if self.audio_path.suffix.lower() == ".mp3" and self.audio_path not in self.asset_paths:
+            self.asset_paths.insert(0, self.audio_path)
         per_asset = settings.get("asset_keys", {})
         saved = per_asset.get(asset_id(self.audio_path), {}) if isinstance(per_asset, dict) else {}
         saved_key = saved.get("key", "C Major")
@@ -36,6 +48,7 @@ class MusicPrep:
         self.busy = False
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self._build()
+        self._refresh_asset_list()
         self._refresh_path()
 
     def _on_close(self):
@@ -65,12 +78,23 @@ class MusicPrep:
         self._text(file_inner, "PROPRESENTER MP3", 9, "#f28c28", True).pack(anchor="w")
         self.path_label = self._text(file_inner, "", 10, "#ffffff")
         self.path_label.pack(anchor="w", pady=(7, 9))
+        asset_row = tk.Frame(file_inner, bg="#1a2635")
+        asset_row.pack(fill="x", pady=(0, 8))
+        self.asset_list = tk.Listbox(asset_row, height=5, bg="#202b3a", fg="#f4f7fb",
+                                     selectbackground="#f28c28", selectforeground="#101722",
+                                     relief="flat", highlightthickness=0, font=("Helvetica Neue", 10))
+        self.asset_list.pack(side="left", fill="both", expand=True)
+        self.asset_list.bind("<<ListboxSelect>>", self._on_asset_selected)
+        asset_actions = tk.Frame(asset_row, bg="#1a2635")
+        asset_actions.pack(side="left", padx=(10, 0), fill="y")
+        self.add_button = ttk.Button(asset_actions, text="Add MP3s…", command=self._add_assets)
+        self.add_button.pack(fill="x", pady=(0, 6))
+        self.scan_button = ttk.Button(asset_actions, text="Scan folder…", command=self._scan_folder)
+        self.scan_button.pack(fill="x")
         row = tk.Frame(file_inner, bg="#1a2635")
         row.pack(fill="x")
-        self.choose_button = ttk.Button(row, text="Choose MP3…", command=self._choose_file)
-        self.choose_button.pack(side="left")
         self.path_status = self._text(row, "", 9, "#aab7c7")
-        self.path_status.pack(side="left", padx=12)
+        self.path_status.pack(side="left")
 
         master_box = self._panel(outer)
         master_box.pack(fill="x", pady=(0, 12))
@@ -183,22 +207,80 @@ class MusicPrep:
         self._update_key_confirmation()
         self.status.config(text=f"Original key confirmed: {self.original_key.get()}.", fg="#72d69a")
 
+    def _save_asset_settings(self):
+        settings = read_settings()
+        settings["assets"] = [str(path) for path in self.asset_paths]
+        settings["audio_path"] = str(self.audio_path)
+        write_settings(settings)
+
+    def _refresh_asset_list(self):
+        self.asset_list.delete(0, tk.END)
+        for path in self.asset_paths:
+            marker = "  ✓" if path.is_file() else "  (missing)"
+            self.asset_list.insert(tk.END, path.name + marker)
+        selected_index = next((i for i, path in enumerate(self.asset_paths)
+                               if path.expanduser().resolve() == self.audio_path.expanduser().resolve()), None)
+        if selected_index is not None:
+            self.asset_list.selection_set(selected_index)
+            self.asset_list.activate(selected_index)
+
+    def _register_asset(self, path: Path):
+        path = Path(path).expanduser()
+        if path.suffix.lower() != ".mp3" or not path.is_file():
+            return False
+        if path not in self.asset_paths:
+            self.asset_paths.append(path)
+        return True
+
+    def _add_assets(self):
+        selected = filedialog.askopenfilenames(
+            title="Add ProPresenter MP3 assets",
+            filetypes=[("MP3 audio", "*.mp3")]
+        )
+        if not selected:
+            return
+        added = 0
+        for item in selected:
+            added += int(self._register_asset(Path(item)))
+        if added:
+            self._save_asset_settings()
+            self._refresh_asset_list()
+            self.status.config(text=f"Added {added} MP3 asset(s). Select one from the list to prepare it.", fg="#72d69a")
+
+    def _scan_folder(self):
+        folder = filedialog.askdirectory(title="Choose a ProPresenter media folder")
+        if not folder:
+            return
+        candidates = sorted(Path(folder).glob("*.mp3"), key=lambda item: item.name.casefold())
+        added = sum(int(self._register_asset(item)) for item in candidates)
+        self._save_asset_settings()
+        self._refresh_asset_list()
+        if added:
+            self.status.config(text=f"Found and added {added} MP3 asset(s) from {folder}.", fg="#72d69a")
+        else:
+            self.status.config(text="No new MP3 files were found in that folder.", fg="#aab7c7")
+
+    def _on_asset_selected(self, _event=None):
+        selection = self.asset_list.curselection()
+        if not selection:
+            return
+        new_path = self.asset_paths[selection[0]]
+        if new_path.expanduser().resolve() == self.audio_path.expanduser().resolve():
+            return
+        self.audio_path = new_path
+        settings = read_settings()
+        asset_keys = settings.get("asset_keys", {})
+        saved = asset_keys.get(asset_id(self.audio_path), {}) if isinstance(asset_keys, dict) else {}
+        saved_key = saved.get("key", "C Major")
+        self.original_key.set(saved_key if saved_key in KEYS else "C Major")
+        self.key_confirmed = bool(saved.get("confirmed")) and saved_key in KEYS
+        self.detect_hint.config(text="Verify this asset's original key. Detection is only a suggestion.")
+        self._save_asset_settings()
+        self._refresh_path()
+
     def _choose_file(self):
-        selected = filedialog.askopenfilename(title="Select the ProPresenter intro MP3",
-                    filetypes=[("MP3 audio", "*.mp3")])
-        if selected:
-            new_path = Path(selected)
-            self.audio_path = new_path
-            settings = read_settings()
-            asset_keys = settings.get("asset_keys", {})
-            saved = asset_keys.get(asset_id(self.audio_path), {}) if isinstance(asset_keys, dict) else {}
-            saved_key = saved.get("key", "C Major")
-            self.original_key.set(saved_key if saved_key in KEYS else "C Major")
-            self.key_confirmed = bool(saved.get("confirmed")) and saved_key in KEYS
-            self.detect_hint.config(text="Verify this asset's original key. Detection is only a suggestion.")
-            settings["audio_path"] = str(self.audio_path)
-            write_settings(settings)
-            self._refresh_path()
+        # Backwards-compatible helper for the saved single-file setting.
+        self._add_assets()
 
     def _set_master(self):
         if not self.audio_path.is_file():
@@ -247,7 +329,9 @@ class MusicPrep:
         self.generate_button.config(state=state)
         self.detect_button.config(state=state)
         self.key_confirm_button.config(state="disabled" if busy or not master_status(self.audio_path)[1] else "normal")
-        self.choose_button.config(state=state)
+        self.add_button.config(state=state)
+        self.scan_button.config(state=state)
+        self.asset_list.config(state="disabled" if busy else "normal")
         self.master_button.config(state="disabled" if busy or master_status(self.audio_path)[1] else "normal")
         self.status.config(text=text, fg="#f2a34b" if busy else "#aab7c7")
 
