@@ -46,7 +46,10 @@ def save_settings(data: dict) -> None:
 def current_path() -> Path:
     global selected_path
     if selected_path is None:
-        selected_path = Path(settings().get("audio_path", str(DEFAULT_AUDIO))).expanduser()
+        saved_path = settings().get("audio_path", str(DEFAULT_AUDIO))
+        if not isinstance(saved_path, str) or not saved_path:
+            saved_path = str(DEFAULT_AUDIO)
+        selected_path = Path(saved_path).expanduser()
     return selected_path
 
 
