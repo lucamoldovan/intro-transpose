@@ -24,7 +24,9 @@ def require():
  return p
 def known():
  s=settings(); out=[]
- for x in s.get("assets",[]):
+ candidates=list(s.get("assets",[])) if isinstance(s.get("assets",[]),list) else []
+ if s.get("audio_path"): candidates.append(s["audio_path"])
+ for x in candidates:
   try:
    p=Path(x).expanduser().resolve()
    if p.suffix.lower()==".mp3" and p.is_file() and p not in out: out.append(p)
