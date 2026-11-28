@@ -134,8 +134,11 @@ def _decode_entire_file(path: Path) -> None:
     match = re.search(r"max_volume:\s*(-inf|[-+]?\d+(?:\.\d+)?)\s*dB", result.stderr)
     if not match:
         raise ValueError("The MP3 decoded, but its audio level could not be verified.")
-    if match.group(1) == "-inf":
-        raise ValueError("The MP3 is silent.")
+    measured_peak_db = float("-inf") if match.group(1) == "-inf" else float(match.group(1))
+    # MP3 encoders can turn digital silence into a tiny quantization-noise floor
+    # (commonly around -91 dBFS), so exact -inf is not a sufficient silence test.
+    if measured_peak_db <= -90.0:
+        raise ValueError("The MP3 is silent or effectively silent.")
 
 
 def validate_audio(path: Path, minimum_bytes: int = 1024) -> dict:
