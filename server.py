@@ -313,8 +313,12 @@ def confirm_original_key():
         saved["asset_keys"] = rows
     asset_key = engine.asset_id(path)
     item = rows.get(asset_key, {})
-    if not isinstance(item, dict) or item.get("key") not in engine.KEYS:
+    if not isinstance(item, dict):
+        item = {}
+    original_key = item.get("key", "C Major")
+    if original_key not in engine.KEYS:
         raise HTTPException(400, "Choose a valid original key first.")
+    item["key"] = original_key
     item["confirmed"] = True
     rows[asset_key] = item
     save_settings(saved)
