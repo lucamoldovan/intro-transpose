@@ -1,11 +1,12 @@
 # Casa Pâinii Music Prep
 
-A local macOS desktop app for preparing the Sunday intro and safely replacing the existing ProPresenter-managed MP3 at the same path.
+A local macOS desktop app for preparing ProPresenter audio assets and safely replacing a selected managed MP3 at the same path. The app can register multiple MP3s from one or more folders; it never assumes there is only one intro file.
 
 ## Current safety model
 
 - **Explicit original-master setup:** the app does not silently create a master during the first update. You must confirm that the selected MP3 is the untouched original.
-- **One master per asset path:** each selected ProPresenter asset has its own protected master and manifest under `~/Library/Application Support/CasaPainiiMusicPrep/Masters/`.
+- **Multiple assets:** add several MP3 files at once, or scan a folder to register every MP3 in it. The list shows the filename and parent folder so similarly named assets can be distinguished. Each selection retains its full original path and filename.
+- **One master per asset path:** each selected ProPresenter asset has its own protected master and manifest under `~/Library/Application Support/CasaPainiiMusicPrep/Masters/`. Asset identity is path-specific, so two files with the same filename in different folders are treated separately.
 - **No cumulative transposition:** every weekly render starts from that protected master, never from last week's output.
 - **Key detection uses the master:** it cannot accidentally analyze last week's transposed version.
 - **Major/minor warning:** ordinary pitch shifting moves the tonic but preserves the original harmony/mode. If the target mode differs, the app explains the limitation and asks for explicit confirmation rather than silently pretending to change the arrangement.
@@ -16,10 +17,19 @@ A local macOS desktop app for preparing the Sunday intro and safely replacing th
 - **One recovery copy:** before each replacement, the current managed MP3 is copied to `~/Library/Application Support/CasaPainiiMusicPrep/Recovery/`. This is a single rolling recovery file per asset, not a weekly export folder.
 - **No ProPresenter database edits:** the app only replaces the selected MP3 file. ProPresenter may still cache audio already loaded in memory.
 
+## Multiple-asset workflow
+
+1. Click **Add MP3s** to choose individual files, or **Scan folder** to register all MP3s directly inside a selected folder.
+2. Select the exact asset in the list. The full path is shown above it, including its filename and extension.
+3. Each selected file has its own original master, key confirmation, and recovery copy. Setting up one file does not initialize or overwrite another.
+4. The app replaces only the selected file at its existing path and with its existing filename. It does not rename files, move them, or touch neighboring MP3s.
+
+The folder scan is non-recursive: it scans the selected folder itself, not nested subfolders. The current build accepts MP3 files only.
+
 ## Weekly workflow
 
-1. On first setup, choose the actual managed ProPresenter MP3.
-2. Click **Set Original Master** and confirm the file is the untouched original.
+1. On first setup, select the actual managed ProPresenter MP3 from the asset list.
+2. Click **Set Original Master** and confirm the selected file is the untouched original. Repeat setup separately for every other asset you want to prepare.
 3. Detect the original key from the master, then verify it by ear and correct it if needed.
 4. Click **Confirm original key**. This confirmation is remembered separately for each selected asset.
 5. Choose the key of Sunday's first song.
