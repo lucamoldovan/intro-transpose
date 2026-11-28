@@ -73,3 +73,29 @@ These tests cover key parsing, semitone calculation, mode mismatch protection, p
 ## Technical stack
 
 Python, Tkinter, librosa, NumPy, SoundFile, imageio-ffmpeg and PyInstaller.
+
+
+## Local web app (React + FastAPI)
+
+The `web/white-navy-music-prep` branch adds a white-and-navy browser interface while keeping the existing Python audio engine and its protected-master / recovery transaction logic.
+
+On the Mac that owns the ProPresenter media:
+
+1. Install Python 3.10–3.12 and Node.js (npm included).
+2. Open Terminal in the repository folder.
+3. Run:
+
+   ```bash
+   chmod +x run_web.sh
+   ./run_web.sh
+   ```
+
+4. Open [http://127.0.0.1:8000](http://127.0.0.1:8000).
+
+The launcher creates or reuses `.venv`, installs the web dependencies, builds the React interface, and starts FastAPI bound to localhost. Keep Terminal open while using the app; press Ctrl+C to stop it. The macOS native file picker is used to add MP3s or scan a media folder, so the browser never receives arbitrary filesystem access.
+
+The web workflow retains multiple MP3 assets, protected original masters, per-asset key settings, key detection and confirmation, major/minor mode warning, validated transposition, a pre-replacement transposed playback preview, explicit replacement confirmation, and the existing recovery / atomic replacement safeguards. The original master is used for the original playback player. The transposed preview is not applied until **Update ProPresenter** is confirmed.
+
+Audio remains on the Mac. The app does not upload audio or edit ProPresenter database files. ProPresenter may cache media already loaded in memory; verify playback in ProPresenter after replacement.
+
+The previous Tkinter prototype remains available as `app.py`; the web app is started with `./run_web.sh`.
