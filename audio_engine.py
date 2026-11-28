@@ -112,19 +112,22 @@ def load_manifest(manifest_path: Path) -> dict | None:
 
 
 def create_master(source: Path) -> tuple[Path, dict]:
-    source = Path(source).expanduser().resolve()
+    source = Path(source).expanduser()
+    if source.is_symlink():
+        raise ValueError("Symbolic-link media paths are not supported. Select the actual MP3 file.")
+    source = source.resolve()
     if source.suffix.lower() != ".mp3":
         raise ValueError("Please select an MP3 file as the original master.")
     if not source.is_file():
         raise FileNotFoundError(f"Audio file not found: {source}")
-    if source.is_symlink():
-        raise ValueError("Symbolic-link media paths are not supported. Select the actual MP3 file.")
     validate_audio(source)
     master, manifest_path, _ = paths_for(source)
     if master.exists() or manifest_path.exists():
         raise FileExistsError("An original master already exists for this asset. It will not be overwritten.")
     master.parent.mkdir(parents=True, exist_ok=True)
-    temp = master.with_name(".original-" + next(tempfile._get_candidate_names()) + ".mp3")
+    fd, temp_name = tempfile.mkstemp(prefix=".original-", suffix=".mp3", dir=master.parent)
+    os.close(fd)
+    temp = Path(temp_name)
     try:
         shutil.copy2(source, temp)
         validate_audio(temp)
