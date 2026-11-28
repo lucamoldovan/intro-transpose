@@ -136,6 +136,7 @@ class MusicPrep:
         if manifest:
             self.master_status.config(text=f"Protected master ready · {master.name}", fg="#72d69a")
             self.master_button.config(state="disabled", text="Original Master Protected")
+            self.key_confirm_button.config(state="normal")
             warning = recover_pending_transaction(self.audio_path, manifest)
             if warning:
                 self.status.config(text=warning, fg="#ffb45c")
