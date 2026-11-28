@@ -122,6 +122,30 @@ class AssetTransactionTests(unittest.TestCase):
                 self.assertAlmostEqual(left, 440.0 * (2.0 ** (2.0 / 12.0)), delta=8.0)
                 self.assertAlmostEqual(right, 330.0 * (2.0 ** (2.0 / 12.0)), delta=8.0)
 
+    def test_audio_with_silent_leadin_is_not_misclassified_as_silent(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            sample_rate = 44100
+            lead = np.zeros(sample_rate * 6, dtype=np.float32)
+            time = np.arange(sample_rate * 2, dtype=np.float32) / sample_rate
+            tone = 0.2 * np.sin(2 * np.pi * 440 * time)
+            wav = root / "leadin.wav"
+            mp3 = root / "leadin.mp3"
+            sf.write(wav, np.concatenate((lead, tone)), sample_rate)
+            engine.encode_mp3(wav, mp3)
+            info = engine.validate_audio(mp3)
+            self.assertAlmostEqual(info["duration"], 8.0, delta=0.20)
+
+    def test_completely_silent_audio_is_rejected(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            wav = root / "silence.wav"
+            mp3 = root / "silence.mp3"
+            sf.write(wav, np.zeros(44100 * 6, dtype=np.float32), 44100)
+            engine.encode_mp3(wav, mp3)
+            with self.assertRaisesRegex(ValueError, "silent"):
+                engine.validate_audio(mp3)
+
     def test_master_manifest_detects_corrupt_hash(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
