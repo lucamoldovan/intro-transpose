@@ -8,7 +8,7 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
 from audio_engine import (
-    KEYS, create_master, detect_key, expected_asset_hash, master_status,
+    KEYS, create_master, detect_key, expected_asset_hash, key_mode_mismatch, master_status,
     read_settings, render_transposed, replace_asset_transaction,
     recover_pending_transaction, transpose_semitones, validate_audio, write_settings,
     sha256_file,
@@ -183,7 +183,11 @@ class MusicPrep:
             self.shift_label.config(text="No pitch change needed" if shift == 0 else
                                     f"{shift:+d} semitone" + ("" if abs(shift) == 1 else "s"), fg="#f28c28")
         except ValueError:
-            self.shift_label.config(text="Different modes — cannot transpose safely", fg="#ff8888")
+            self.shift_label.config(text="Choose valid keys", fg="#ff8888")
+        else:
+            if key_mode_mismatch(self.original_key.get(), self.target_key.get()):
+                source_mode = self.original_key.get().rsplit(" ", 1)[1]
+                self.shift_label.config(text=f"{self.shift_label.cget('text')} · keeps {source_mode} mode", fg="#ffb45c")
 
     def _set_busy(self, busy, text):
         self.busy = busy
@@ -257,6 +261,17 @@ class MusicPrep:
                     "A recovery copy of the current file will be saved before replacement.")
         if not messagebox.askyesno(APP_NAME, question):
             return
+        if key_mode_mismatch(original, target):
+            source_mode = original.rsplit(" ", 1)[1]
+            target_mode = target.rsplit(" ", 1)[1]
+            proceed = messagebox.askyesno(
+                APP_NAME,
+                f"Mode warning: {original} → {target} changes the tonic, but pitch shifting cannot change "
+                f"the intro's {source_mode} harmony into {target_mode}.\n\n"
+                "The intro will keep its original mode. Continue anyway?"
+            )
+            if not proceed:
+                return
         settings = read_settings()
         settings["audio_path"] = str(self.audio_path)
         settings["original_key"] = original
