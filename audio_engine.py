@@ -118,11 +118,11 @@ def transpose_semitones(source_key: str, target_key: str) -> int:
 
 
 def _decode_entire_file(path: Path) -> None:
-    """Ask FFmpeg to decode the entire stream, not just an initial sample."""
+    """Decode the entire stream and measure it, rather than sampling only its start."""
     ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
     command = [
-        ffmpeg, "-nostdin", "-hide_banner", "-v", "error", "-xerror",
-        "-i", str(path), "-map", "0:a:0", "-f", "null", "-"
+        ffmpeg, "-nostdin", "-hide_banner", "-v", "info", "-nostats", "-xerror",
+        "-i", str(path), "-map", "0:a:0", "-af", "volumedetect", "-f", "null", "-"
     ]
     try:
         result = subprocess.run(command, capture_output=True, text=True, timeout=300)
@@ -131,6 +131,9 @@ def _decode_entire_file(path: Path) -> None:
     if result.returncode:
         detail = result.stderr.strip()[-1200:]
         raise ValueError("The MP3 could not be decoded completely." + (f"\n{detail}" if detail else ""))
+    match = re.search(r"max_volume:\\s*(-inf|[-+]?\\d+(?:\\.\\d+)?)\\s*dB", result.stderr)
+    if match and match.group(1) == "-inf":
+        raise ValueError("The MP3 is silent.")
 
 
 def validate_audio(path: Path, minimum_bytes: int = 1024) -> dict:
@@ -151,8 +154,6 @@ def validate_audio(path: Path, minimum_bytes: int = 1024) -> dict:
     probe, _ = librosa.load(str(path), sr=None, mono=False, duration=min(5.0, info.duration))
     if probe.size == 0 or not np.isfinite(probe).all():
         raise ValueError("The audio container is readable, but its audio data contains invalid samples.")
-    if float(np.max(np.abs(probe))) < 1e-8:
-        raise ValueError("The audio appears to be silent.")
     return {"duration": float(info.duration), "sample_rate": int(info.samplerate),
             "channels": int(info.channels), "frames": int(info.frames)}
 
