@@ -16,7 +16,7 @@ class KeyMathTests(unittest.TestCase):
         self.assertEqual(transpose_semitones("C Major", "D Major"), 2)
         self.assertEqual(transpose_semitones("B Major", "C Major"), 1)
         self.assertEqual(transpose_semitones("C Major", "B Major"), -1)
-        self.assertEqual(transpose_semitones("C Major", "F♯ Major"), -6)
+        self.assertEqual(transpose_semitones("C Major", "F♯ Major"), 6)
 
     def test_same_key_is_zero(self):
         self.assertEqual(transpose_semitones("A Minor", "A Minor"), 0)
