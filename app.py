@@ -1,137 +1,63 @@
-import json
-import os
+from __future__ import annotations
+
 import shutil
-import subprocess
 import tempfile
 import threading
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
-import imageio_ffmpeg
-import librosa
-import numpy as np
-import soundfile as sf
+from audio_engine import (
+    KEYS, asset_id, create_master, detect_key, expected_asset_hash, key_mode_mismatch, master_status,
+    read_settings, render_transposed, replace_asset_transaction,
+    recover_pending_transaction, transpose_semitones, validate_audio, write_settings,
+    sha256_file,
+)
 
 APP_NAME = "Casa Pâinii Music Prep"
 DEFAULT_AUDIO = Path.home() / "Desktop/ProPresenter/Media/Assets/intro sound.mp3"
-APP_DATA = Path.home() / "Library/Application Support/CasaPainiiMusicPrep"
-MASTER_DIR = APP_DATA / "Master"
-MASTER_FILE = MASTER_DIR / "intro sound original.mp3"
-SETTINGS_FILE = APP_DATA / "settings.json"
-
-NOTES = ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"]
-KEYS = [f"{n} Major" for n in NOTES] + [f"{n} Minor" for n in NOTES]
-MAJOR_PROFILE = np.array([6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88])
-MINOR_PROFILE = np.array([6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17])
-
-
-def read_settings():
-    try:
-        return json.loads(SETTINGS_FILE.read_text())
-    except (OSError, ValueError):
-        return {}
-
-
-def write_settings(original_key, audio_path):
-    APP_DATA.mkdir(parents=True, exist_ok=True)
-    SETTINGS_FILE.write_text(json.dumps({
-        "original_key": original_key,
-        "audio_path": str(audio_path)
-    }, indent=2))
-
-
-def key_parts(key):
-    note, mode = key.rsplit(" ", 1)
-    return NOTES.index(note), mode
-
-
-def transpose_semitones(source_key, target_key):
-    source_note, _ = key_parts(source_key)
-    target_note, _ = key_parts(target_key)
-    # Choose the shortest chromatic move. This keeps changes within +/- 6 semitones.
-    return (target_note - source_note + 6) % 12 - 6
-
-
-def detect_key(audio_path):
-    y, sr = librosa.load(str(audio_path), sr=22050, mono=True, duration=180)
-    if len(y) < sr * 5:
-        raise ValueError("The intro is shorter than five seconds; automatic key detection may not be reliable.")
-    harmonic = librosa.effects.harmonic(y)
-    chroma = librosa.feature.chroma_cqt(y=harmonic, sr=sr, hop_length=1024)
-    profile = np.mean(chroma, axis=1)
-    profile = (profile - profile.mean()) / (profile.std() + 1e-9)
-
-    candidates = []
-    for mode, template in (("Major", MAJOR_PROFILE), ("Minor", MINOR_PROFILE)):
-        template = (template - template.mean()) / (template.std() + 1e-9)
-        for tonic in range(12):
-            score = float(np.corrcoef(profile, np.roll(template, tonic))[0, 1])
-            candidates.append((score, f"{NOTES[tonic]} {mode}"))
-    candidates.sort(reverse=True)
-    best_score, best_key = candidates[0]
-    gap = best_score - candidates[1][0]
-    confidence = "Higher" if gap >= 0.08 else "Medium" if gap >= 0.035 else "Low"
-    return best_key, confidence
-
-
-def encode_mp3(wav_path, mp3_path):
-    ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
-    command = [
-        ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
-        "-i", str(wav_path), "-codec:a", "libmp3lame", "-q:a", "2",
-        "-map_metadata", "-1", str(mp3_path)
-    ]
-    result = subprocess.run(command, capture_output=True, text=True)
-    if result.returncode:
-        raise RuntimeError(result.stderr.strip()[-1000:] or "MP3 encoding failed.")
-
-
-def atomic_replace(source, destination):
-    destination = Path(destination)
-    if not destination.is_file():
-        raise FileNotFoundError(f"ProPresenter asset does not exist: {destination}")
-    if not os.access(destination.parent, os.W_OK):
-        raise PermissionError(f"No write permission for folder: {destination.parent}")
-    fd, temporary = tempfile.mkstemp(prefix=".intro-transpose-", suffix=".mp3", dir=destination.parent)
-    os.close(fd)
-    try:
-        shutil.copy2(source, temporary)
-        os.replace(temporary, destination)
-    finally:
-        if os.path.exists(temporary):
-            os.remove(temporary)
-
-
-def render_transposed(master, output, semitones):
-    audio, sr = librosa.load(str(master), sr=None, mono=False)
-    shifted = librosa.effects.pitch_shift(y=audio, sr=sr, n_steps=semitones)
-    with tempfile.TemporaryDirectory(prefix="casa-painii-render-") as work:
-        wav = Path(work) / "transposed.wav"
-        mp3 = Path(work) / "transposed.mp3"
-        sf.write(str(wav), shifted.T if shifted.ndim == 2 else shifted, sr, subtype="PCM_24")
-        encode_mp3(wav, mp3)
-        info = sf.info(str(wav))
-        if info.frames < 1 or not mp3.is_file() or mp3.stat().st_size < 1024:
-            raise RuntimeError("The rendered audio did not pass validation. The ProPresenter file was not changed.")
-        atomic_replace(mp3, output)
 
 
 class MusicPrep:
-    def __init__(self, root):
+    def __init__(self, root: tk.Tk):
         self.root = root
         self.root.title(APP_NAME)
-        self.root.geometry("720x660")
-        self.root.minsize(650, 610)
+        self.root.geometry("800x820")
+        self.root.minsize(700, 760)
         self.root.configure(bg="#101722")
         settings = read_settings()
         self.audio_path = Path(settings.get("audio_path", str(DEFAULT_AUDIO))).expanduser()
-        self.original_key = tk.StringVar(value=settings.get("original_key", "C Major"))
+        raw_assets = settings.get("assets", [])
+        self.asset_paths = []
+        if isinstance(raw_assets, list):
+            for item in raw_assets:
+                try:
+                    candidate = Path(item).expanduser()
+                    if candidate.suffix.lower() == ".mp3" and not any(
+                        existing.resolve() == candidate.resolve() for existing in self.asset_paths
+                    ):
+                        self.asset_paths.append(candidate)
+                except (TypeError, ValueError):
+                    pass
+        if self.audio_path.suffix.lower() == ".mp3" and self.audio_path not in self.asset_paths:
+            self.asset_paths.insert(0, self.audio_path)
+        per_asset = settings.get("asset_keys", {})
+        saved = per_asset.get(asset_id(self.audio_path), {}) if isinstance(per_asset, dict) else {}
+        saved_key = saved.get("key", "C Major")
+        self.original_key = tk.StringVar(value=saved_key if saved_key in KEYS else "C Major")
+        self.key_confirmed = bool(saved.get("confirmed")) and saved_key in KEYS
         self.target_key = tk.StringVar(value="D Major")
         self.busy = False
+        self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self._build()
+        self._refresh_asset_list()
         self._refresh_path()
-        self._update_shift()
+
+    def _on_close(self):
+        if self.busy:
+            messagebox.showwarning(APP_NAME, "Audio processing is still running. Please wait until it finishes before closing the app.")
+            return
+        self.root.destroy()
 
     def _build(self):
         style = ttk.Style()
@@ -141,25 +67,46 @@ class MusicPrep:
         style.configure("Accent.TButton", font=("Helvetica Neue", 12, "bold"), padding=14,
                         background="#f28c28", foreground="#101722")
         style.map("Accent.TButton", background=[("active", "#ffad55")])
-
-        outer = tk.Frame(self.root, bg="#101722", padx=28, pady=24)
+        outer = tk.Frame(self.root, bg="#101722", padx=28, pady=22)
         outer.pack(fill="both", expand=True)
         self._text(outer, "CASA PÂINII", 11, "#f28c28", True).pack(anchor="w")
         self._text(outer, "Music Prep", 29, "#ffffff", True).pack(anchor="w", pady=(3, 0))
-        self._text(outer, "Transpose the Sunday intro and update its existing ProPresenter media file.", 11, "#aab7c7").pack(anchor="w", pady=(5, 20))
+        self._text(outer, "Prepare the Sunday intro and safely update its existing ProPresenter media.", 11, "#aab7c7").pack(anchor="w", pady=(5, 18))
 
         file_box = self._panel(outer)
         file_box.pack(fill="x", pady=(0, 12))
         file_inner = tk.Frame(file_box, bg="#1a2635", padx=16, pady=14)
         file_inner.pack(fill="x")
-        self._text(file_inner, "PROPRESENTER ASSET", 9, "#f28c28", True).pack(anchor="w")
+        self._text(file_inner, "PROPRESENTER MP3", 9, "#f28c28", True).pack(anchor="w")
         self.path_label = self._text(file_inner, "", 10, "#ffffff")
         self.path_label.pack(anchor="w", pady=(7, 9))
-        file_row = tk.Frame(file_inner, bg="#1a2635")
-        file_row.pack(fill="x")
-        ttk.Button(file_row, text="Choose MP3…", command=self._choose_file).pack(side="left")
-        self.path_status = self._text(file_row, "", 9, "#aab7c7")
-        self.path_status.pack(side="left", padx=12)
+        asset_row = tk.Frame(file_inner, bg="#1a2635")
+        asset_row.pack(fill="x", pady=(0, 8))
+        self.asset_list = tk.Listbox(asset_row, height=5, bg="#202b3a", fg="#f4f7fb",
+                                     selectbackground="#f28c28", selectforeground="#101722",
+                                     relief="flat", highlightthickness=0, font=("Helvetica Neue", 10))
+        self.asset_list.pack(side="left", fill="both", expand=True)
+        self.asset_list.bind("<<ListboxSelect>>", self._on_asset_selected)
+        asset_actions = tk.Frame(asset_row, bg="#1a2635")
+        asset_actions.pack(side="left", padx=(10, 0), fill="y")
+        self.add_button = ttk.Button(asset_actions, text="Add MP3s…", command=self._add_assets)
+        self.add_button.pack(fill="x", pady=(0, 6))
+        self.scan_button = ttk.Button(asset_actions, text="Scan folder…", command=self._scan_folder)
+        self.scan_button.pack(fill="x")
+        row = tk.Frame(file_inner, bg="#1a2635")
+        row.pack(fill="x")
+        self.path_status = self._text(row, "", 9, "#aab7c7")
+        self.path_status.pack(side="left")
+
+        master_box = self._panel(outer)
+        master_box.pack(fill="x", pady=(0, 12))
+        master_inner = tk.Frame(master_box, bg="#1a2635", padx=16, pady=13)
+        master_inner.pack(fill="x")
+        self._text(master_inner, "ORIGINAL MASTER", 9, "#f28c28", True).pack(anchor="w")
+        self.master_status = self._text(master_inner, "", 10, "#ffffff")
+        self.master_status.pack(anchor="w", pady=(6, 8))
+        self.master_button = ttk.Button(master_inner, text="Set Original Master…", command=self._set_master)
+        self.master_button.pack(anchor="w")
 
         columns = tk.Frame(outer, bg="#101722")
         columns.pack(fill="x", pady=(0, 12))
@@ -171,35 +118,37 @@ class MusicPrep:
         lp.pack(fill="both", expand=True)
         rp = tk.Frame(right, bg="#1a2635", padx=15, pady=15)
         rp.pack(fill="both", expand=True)
-
         self._text(lp, "ORIGINAL KEY", 9, "#aab7c7", True).pack(anchor="w")
         self.original_combo = ttk.Combobox(lp, textvariable=self.original_key, values=KEYS, state="readonly")
         self.original_combo.pack(fill="x", pady=(8, 8))
-        self.detect_button = ttk.Button(lp, text="Detect original key", command=self._detect)
+        self.detect_button = ttk.Button(lp, text="Detect key from master", command=self._detect)
         self.detect_button.pack(fill="x")
-        self.detect_hint = self._text(lp, "Detection is an estimate. Verify it by ear and correct it if needed.", 8, "#aab7c7")
+        self.detect_hint = self._text(lp, "Detection is an estimate. Verify by ear and correct it manually.", 8, "#aab7c7")
         self.detect_hint.pack(anchor="w", pady=(8, 0))
-
+        self.key_confirm_button = ttk.Button(lp, text="Confirm original key", command=self._confirm_original_key)
+        self.key_confirm_button.pack(fill="x", pady=(8, 0))
+        self.key_confirmation_label = self._text(lp, "", 8, "#ffb45c")
+        self.key_confirmation_label.pack(anchor="w", pady=(5, 0))
         self._text(rp, "SUNDAY'S FIRST SONG", 9, "#aab7c7", True).pack(anchor="w")
         self.target_combo = ttk.Combobox(rp, textvariable=self.target_key, values=KEYS, state="readonly")
         self.target_combo.pack(fill="x", pady=(8, 8))
         self.shift_label = self._text(rp, "", 13, "#f28c28", True)
         self.shift_label.pack(anchor="w", pady=(8, 0))
-        self.original_key.trace_add("write", self._update_shift)
+        self.original_key.trace_add("write", self._on_original_key_changed)
         self.target_key.trace_add("write", self._update_shift)
 
-        self.master_hint = self._text(outer, "", 9, "#aab7c7")
-        self.master_hint.pack(anchor="w", pady=(2, 10))
+        self._text(outer, "SAFETY", 9, "#f28c28", True).pack(anchor="w", pady=(4, 5))
+        self._text(outer, "The original master is never overwritten. The app checks for unexpected changes and keeps one recovery copy before replacing the ProPresenter file.", 9, "#aab7c7").pack(anchor="w", pady=(0, 10))
         self.generate_button = ttk.Button(outer, text="Generate & Update ProPresenter", style="Accent.TButton", command=self._generate)
         self.generate_button.pack(fill="x", pady=(3, 10))
-        self.status = self._text(outer, "Ready. Choose Sunday's target key.", 10, "#aab7c7")
+        self.status = self._text(outer, "Choose your MP3 and set its original master to begin.", 10, "#aab7c7")
         self.status.pack(anchor="w", pady=(5, 8))
-        self._text(outer, "Note: ProPresenter may cache imported audio. After replacing the file, verify playback; a media reload or ProPresenter restart may be needed.", 9, "#8291a4").pack(anchor="w", pady=(8, 0))
+        self._text(outer, "ProPresenter may cache audio already loaded in memory. Always verify playback before service; a media reload or restart may be required.", 9, "#8291a4").pack(anchor="w", pady=(8, 0))
 
     def _text(self, parent, text, size, color, bold=False):
         return tk.Label(parent, text=text, bg=parent.cget("bg"), fg=color,
                         font=("Helvetica Neue", size, "bold" if bold else "normal"),
-                        wraplength=620, justify="left")
+                        wraplength=660, justify="left")
 
     def _panel(self, parent):
         return tk.Frame(parent, bg="#1a2635", highlightbackground="#2c3b4e", highlightthickness=1)
@@ -209,29 +158,185 @@ class MusicPrep:
         exists = self.audio_path.is_file()
         self.path_status.config(text="File found" if exists else "File not found — choose it",
                                 fg="#72d69a" if exists else "#ffb45c")
-        self.master_hint.config(text="Private original master is ready." if MASTER_FILE.exists()
-                                else "The app will save a pristine master on first successful update.")
+        master, manifest = master_status(self.audio_path)
+        if manifest:
+            self.master_status.config(text=f"Protected master ready · {master.name}", fg="#72d69a")
+            self.master_button.config(state="disabled", text="Original Master Protected")
+            self.key_confirm_button.config(state="normal")
+            warning = recover_pending_transaction(self.audio_path, manifest)
+            if warning:
+                self.status.config(text=warning, fg="#ffb45c")
+        else:
+            self.key_confirmed = False
+            self.master_status.config(text="No verified master for this MP3. Set one before generating.", fg="#ffb45c")
+            self.master_button.config(state="normal", text="Set Original Master…")
+            self.key_confirm_button.config(state="disabled")
+        self._update_key_confirmation()
+        self._update_shift()
+
+    def _update_key_confirmation(self):
+        if self.key_confirmed:
+            self.key_confirmation_label.config(text=f"Verified original key: {self.original_key.get()}", fg="#72d69a")
+            self.key_confirm_button.config(text="Original key verified")
+        else:
+            self.key_confirmation_label.config(text="Original key has not been confirmed.", fg="#ffb45c")
+            self.key_confirm_button.config(text="Confirm original key")
+
+    def _on_original_key_changed(self, *_):
+        self.key_confirmed = False
+        self._update_key_confirmation()
+        self._update_shift()
+
+    def _confirm_original_key(self):
+        if not master_status(self.audio_path)[1]:
+            messagebox.showwarning(APP_NAME, "Set the original master before confirming its key.")
+            return
+        try:
+            from audio_engine import key_parts
+            key_parts(self.original_key.get())
+        except ValueError as error:
+            messagebox.showerror(APP_NAME, str(error))
+            return
+        self.key_confirmed = True
+        settings = read_settings()
+        asset_keys = settings.get("asset_keys")
+        if not isinstance(asset_keys, dict):
+            asset_keys = {}
+            settings["asset_keys"] = asset_keys
+        asset_keys[asset_id(self.audio_path)] = {"key": self.original_key.get(), "confirmed": True}
+        settings["audio_path"] = str(self.audio_path)
+        write_settings(settings)
+        self._update_key_confirmation()
+        self.status.config(text=f"Original key confirmed: {self.original_key.get()}.", fg="#72d69a")
+
+    def _save_asset_settings(self):
+        settings = read_settings()
+        settings["assets"] = [str(path) for path in self.asset_paths]
+        settings["audio_path"] = str(self.audio_path)
+        write_settings(settings)
+
+    def _refresh_asset_list(self):
+        self.asset_list.delete(0, tk.END)
+        for path in self.asset_paths:
+            marker = "  ✓" if path.is_file() else "  (missing)"
+            # Include the parent folder so same-named assets remain distinguishable.
+            self.asset_list.insert(tk.END, f"{path.name}  —  {path.parent.name}{marker}")
+        selected_index = next((i for i, path in enumerate(self.asset_paths)
+                               if path.expanduser().resolve() == self.audio_path.expanduser().resolve()), None)
+        if selected_index is not None:
+            self.asset_list.selection_set(selected_index)
+            self.asset_list.activate(selected_index)
+
+    def _register_asset(self, path: Path):
+        path = Path(path).expanduser()
+        if path.suffix.lower() != ".mp3" or not path.is_file():
+            return False
+        canonical = path.resolve()
+        if not any(existing.resolve() == canonical for existing in self.asset_paths):
+            self.asset_paths.append(path)
+        return True
+
+    def _add_assets(self):
+        selected = filedialog.askopenfilenames(
+            title="Add ProPresenter MP3 assets",
+            filetypes=[("MP3 audio", "*.mp3")]
+        )
+        if not selected:
+            return
+        added = 0
+        for item in selected:
+            added += int(self._register_asset(Path(item)))
+        if added:
+            self._save_asset_settings()
+            self._refresh_asset_list()
+            self.status.config(text=f"Added {added} MP3 asset(s). Select one from the list to prepare it.", fg="#72d69a")
+
+    def _scan_folder(self):
+        folder = filedialog.askdirectory(title="Choose a ProPresenter media folder")
+        if not folder:
+            return
+        candidates = sorted(Path(folder).glob("*.mp3"), key=lambda item: item.name.casefold())
+        added = sum(int(self._register_asset(item)) for item in candidates)
+        self._save_asset_settings()
+        self._refresh_asset_list()
+        if added:
+            self.status.config(text=f"Found and added {added} MP3 asset(s) from {folder}.", fg="#72d69a")
+        else:
+            self.status.config(text="No new MP3 files were found in that folder.", fg="#aab7c7")
+
+    def _on_asset_selected(self, _event=None):
+        selection = self.asset_list.curselection()
+        if not selection:
+            return
+        new_path = self.asset_paths[selection[0]]
+        if new_path.expanduser().resolve() == self.audio_path.expanduser().resolve():
+            return
+        self.audio_path = new_path
+        settings = read_settings()
+        asset_keys = settings.get("asset_keys", {})
+        saved = asset_keys.get(asset_id(self.audio_path), {}) if isinstance(asset_keys, dict) else {}
+        saved_key = saved.get("key", "C Major")
+        self.original_key.set(saved_key if saved_key in KEYS else "C Major")
+        self.key_confirmed = bool(saved.get("confirmed")) and saved_key in KEYS
+        self.detect_hint.config(text="Verify this asset's original key. Detection is only a suggestion.")
+        self._save_asset_settings()
+        self._refresh_path()
 
     def _choose_file(self):
-        selected = filedialog.askopenfilename(title="Select intro sound.mp3",
-                    filetypes=[("MP3 audio", "*.mp3"), ("All files", "*.*")])
-        if selected:
-            self.audio_path = Path(selected)
+        # Backwards-compatible helper for the saved single-file setting.
+        self._add_assets()
+
+    def _set_master(self):
+        if not self.audio_path.is_file():
+            messagebox.showerror(APP_NAME, "Choose an existing MP3 first.")
+            return
+        if master_status(self.audio_path)[1]:
+            messagebox.showinfo(APP_NAME, "A protected original master already exists for this asset.")
+            return
+        confirm = messagebox.askyesno(APP_NAME,
+            "Create a protected original master from this exact MP3?\n\n"
+            f"{self.audio_path}\n\n"
+            "Only do this if the file is the untouched, original intro. "
+            "The app will use this copy for every future Sunday and will never overwrite it.")
+        if not confirm:
+            return
+        def task():
+            return create_master(self.audio_path)
+        def done(result, error):
+            self._set_busy(False, "")
+            if error:
+                self._finish(None, error)
+                return
+            settings = read_settings()
+            settings["audio_path"] = str(self.audio_path)
+            settings["original_key"] = self.original_key.get()
+            write_settings(settings)
             self._refresh_path()
-            write_settings(self.original_key.get(), self.audio_path)
+            self.status.config(text="Original master created and protected. Detect or enter its key.", fg="#72d69a")
+        self._background(task, done)
 
     def _update_shift(self, *_):
         try:
             shift = transpose_semitones(self.original_key.get(), self.target_key.get())
             self.shift_label.config(text="No pitch change needed" if shift == 0 else
-                                    f"{shift:+d} semitone" + ("" if abs(shift) == 1 else "s"))
-        except (ValueError, IndexError):
-            self.shift_label.config(text="Choose both keys")
+                                    f"{shift:+d} semitone" + ("" if abs(shift) == 1 else "s"), fg="#f28c28")
+        except ValueError:
+            self.shift_label.config(text="Choose valid keys", fg="#ff8888")
+        else:
+            if key_mode_mismatch(self.original_key.get(), self.target_key.get()):
+                source_mode = self.original_key.get().rsplit(" ", 1)[1]
+                self.shift_label.config(text=f"{self.shift_label.cget('text')} · keeps {source_mode} mode", fg="#ffb45c")
 
     def _set_busy(self, busy, text):
         self.busy = busy
-        self.generate_button.config(state="disabled" if busy else "normal")
-        self.detect_button.config(state="disabled" if busy else "normal")
+        state = "disabled" if busy else "normal"
+        self.generate_button.config(state=state)
+        self.detect_button.config(state=state)
+        self.key_confirm_button.config(state="disabled" if busy or not master_status(self.audio_path)[1] else "normal")
+        self.add_button.config(state=state)
+        self.scan_button.config(state=state)
+        self.asset_list.config(state="disabled" if busy else "normal")
+        self.master_button.config(state="disabled" if busy or master_status(self.audio_path)[1] else "normal")
         self.status.config(text=text, fg="#f2a34b" if busy else "#aab7c7")
 
     def _background(self, task, callback):
@@ -256,11 +361,12 @@ class MusicPrep:
             self._refresh_path()
 
     def _detect(self):
-        if not self.audio_path.is_file():
-            messagebox.showerror(APP_NAME, f"MP3 not found:\n{self.audio_path}")
+        master, manifest = master_status(self.audio_path)
+        if not manifest:
+            messagebox.showwarning(APP_NAME, "Set the original master first. Key detection must analyze the protected original, not last Sunday's transposed file.")
             return
         def task():
-            return detect_key(self.audio_path)
+            return detect_key(master)
         def done(result, error):
             self._set_busy(False, "")
             if error:
@@ -268,38 +374,69 @@ class MusicPrep:
                 return
             key, confidence = result
             self.original_key.set(key)
-            self.detect_hint.config(text=f"Estimated: {key} · {confidence} confidence. Please verify by ear.")
-            write_settings(key, self.audio_path)
-            self.status.config(text=f"Key detection suggests {key}. Check it before generating.", fg="#72d69a")
+            self.key_confirmed = False
+            self.detect_hint.config(text=f"Master estimate: {key} · {confidence} confidence. Verify by ear, then confirm.")
+            self._update_key_confirmation()
+            self.status.config(text=f"Key detection suggests {key}. Confirm it after checking by ear.", fg="#72d69a")
         self._background(task, done)
 
     def _generate(self):
+        master, manifest = master_status(self.audio_path)
         if not self.audio_path.is_file():
             messagebox.showerror(APP_NAME, f"MP3 not found:\n{self.audio_path}")
             return
-        if not self.audio_path.name.lower().endswith(".mp3"):
-            messagebox.showerror(APP_NAME, "Please select an MP3 file.")
+        if not manifest:
+            messagebox.showerror(APP_NAME, "No verified original master exists. Set the original master first.")
             return
-        original = self.original_key.get()
-        target = self.target_key.get()
-        shift = transpose_semitones(original, target)
-        question = (f"Replace the existing ProPresenter asset?\n\n{self.audio_path}\n\n"
+        if not self.key_confirmed:
+            messagebox.showwarning(APP_NAME, "Confirm the original key first. Automatic detection is only a suggestion.")
+            return
+        try:
+            original, target = self.original_key.get(), self.target_key.get()
+            shift = transpose_semitones(original, target)
+        except ValueError as error:
+            messagebox.showerror(APP_NAME, str(error))
+            return
+        question = (f"Update this existing ProPresenter asset?\n\n{self.audio_path}\n\n"
                     f"{original} → {target} ({shift:+d} semitones)\n\n"
-                    "The app will render from its pristine master and keep the same filename and path.")
+                    "The render will be generated from the protected original master. "
+                    "A recovery copy of the current file will be saved before replacement.")
         if not messagebox.askyesno(APP_NAME, question):
             return
+        if key_mode_mismatch(original, target):
+            source_mode = original.rsplit(" ", 1)[1]
+            target_mode = target.rsplit(" ", 1)[1]
+            proceed = messagebox.askyesno(
+                APP_NAME,
+                f"Mode warning: {original} → {target} changes the tonic, but pitch shifting cannot change "
+                f"the intro's {source_mode} harmony into {target_mode}.\n\n"
+                "The intro will keep its original mode. Continue anyway?"
+            )
+            if not proceed:
+                return
+        settings = read_settings()
+        settings["audio_path"] = str(self.audio_path)
+        settings["original_key"] = original
+        write_settings(settings)
 
         def task():
-            APP_DATA.mkdir(parents=True, exist_ok=True)
-            MASTER_DIR.mkdir(parents=True, exist_ok=True)
-            if not MASTER_FILE.exists():
-                shutil.copy2(self.audio_path, MASTER_FILE)
-            if shift == 0:
-                atomic_replace(MASTER_FILE, self.audio_path)
-            else:
-                render_transposed(MASTER_FILE, self.audio_path, shift)
-            write_settings(original, self.audio_path)
-            return f"Updated successfully: {original} → {target} ({shift:+d} semitones)."
+            current_manifest = master_status(self.audio_path)[1]
+            if not current_manifest:
+                raise RuntimeError("The protected original master is missing or has changed. No update was made.")
+            warning = recover_pending_transaction(self.audio_path, current_manifest)
+            if warning and "needs attention" in warning:
+                raise RuntimeError(warning)
+            if sha256_file(self.audio_path) != expected_asset_hash(current_manifest):
+                raise RuntimeError("The ProPresenter MP3 was changed outside this app. Nothing was replaced; inspect it before proceeding.")
+            with tempfile.TemporaryDirectory(prefix="casa-painii-output-") as work:
+                if shift == 0:
+                    rendered = Path(work) / "validated-output.mp3"
+                    shutil.copy2(master, rendered)
+                    validate_audio(rendered)
+                else:
+                    rendered = render_transposed(master, shift, Path(work))
+                replace_asset_transaction(rendered, self.audio_path, current_manifest)
+            return f"Updated successfully: {original} → {target} ({shift:+d} semitones). Recovery copy saved."
         self._background(task, self._finish)
 
 
