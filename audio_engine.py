@@ -202,6 +202,8 @@ def create_master(source: Path) -> tuple[Path, dict]:
             raise RuntimeError("The selected MP3 changed while its original master was being created. No master was saved.")
         # Read-only by default: accidental edits are caught before use as well.
         staged_master.chmod(stat.S_IRUSR | stat.S_IRGRP | stat.S_IROTH)
+        with staged_master.open("rb") as stream:
+            os.fsync(stream.fileno())
         manifest = {
             "version": 1,
             "asset_path": canonical_asset_path(source),
@@ -378,6 +380,8 @@ def atomic_replace(source: Path, destination: Path, expected_current_hash: str) 
         validate_audio(backup_temp)
         if sha256_file(backup_temp) != current_hash:
             raise RuntimeError("The recovery copy does not match the current ProPresenter asset. Replacement was stopped.")
+        with backup_temp.open("rb") as stream:
+            os.fsync(stream.fileno())
         # Detect a concurrent edit that happened during the backup operation.
         if sha256_file(destination) != expected_current_hash:
             raise RuntimeError("The ProPresenter MP3 changed while its recovery copy was being made. Nothing was replaced.")
