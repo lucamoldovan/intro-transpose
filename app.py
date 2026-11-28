@@ -31,8 +31,15 @@ class MusicPrep:
         self.original_key = tk.StringVar(value=saved_key if saved_key in KEYS else "C Major")
         self.target_key = tk.StringVar(value="D Major")
         self.busy = False
+        self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self._build()
         self._refresh_path()
+
+    def _on_close(self):
+        if self.busy:
+            messagebox.showwarning(APP_NAME, "Audio processing is still running. Please wait until it finishes before closing the app.")
+            return
+        self.root.destroy()
 
     def _build(self):
         style = ttk.Style()
