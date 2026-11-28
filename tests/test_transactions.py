@@ -97,6 +97,30 @@ class AssetTransactionTests(unittest.TestCase):
                 self.assertAlmostEqual(measured, expected, delta=8.0)
                 self.assertAlmostEqual(info["duration"], 8.0, delta=0.20)
 
+    def test_render_preserves_original_mp3_metadata(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            sample_rate = 44100
+            time = np.arange(sample_rate * 8, dtype=np.float32) / sample_rate
+            wav = root / "tagged.wav"
+            source = root / "tagged.mp3"
+            sf.write(wav, 0.2 * np.sin(2 * np.pi * 440 * time), sample_rate)
+            ffmpeg = engine.imageio_ffmpeg.get_ffmpeg_exe()
+            subprocess.run(
+                [ffmpeg, "-y", "-i", str(wav), "-metadata", "title=Casa Painii Intro",
+                 "-metadata", "artist=Casa Painii", "-codec:a", "libmp3lame", "-q:a", "2", str(source)],
+                check=True, capture_output=True, text=True
+            )
+            with patch.object(engine, "MASTER_ROOT", root / "Masters"), patch.object(engine, "BACKUP_ROOT", root / "Recovery"):
+                master, _ = engine.create_master(source)
+                output = engine.render_transposed(master, 2, root / "render")
+                metadata = subprocess.run(
+                    [ffmpeg, "-i", str(output), "-f", "ffmetadata", "-"],
+                    check=True, capture_output=True, text=True
+                )
+                self.assertIn("title=Casa Painii Intro", metadata.stdout)
+                self.assertIn("artist=Casa Painii", metadata.stdout)
+
     def test_render_preserves_stereo_channels(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
