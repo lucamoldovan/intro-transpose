@@ -8,7 +8,7 @@ A local macOS desktop app for preparing the Sunday intro and safely replacing th
 - **One master per asset path:** each selected ProPresenter asset has its own protected master and manifest under `~/Library/Application Support/CasaPainiiMusicPrep/Masters/`.
 - **No cumulative transposition:** every weekly render starts from that protected master, never from last week's output.
 - **Key detection uses the master:** it cannot accidentally analyze last week's transposed version.
-- **Major/minor guard:** ordinary pitch shifting cannot change major to minor. The app blocks a mode mismatch rather than pretending it can create a different harmony.
+- **Major/minor warning:** ordinary pitch shifting moves the tonic but preserves the original harmony/mode. If the target mode differs, the app explains the limitation and asks for explicit confirmation rather than silently pretending to change the arrangement.
 - **External-change detection:** the app hashes the managed asset and stops if it has been changed outside the app since the last verified update.
 - **Validated rendering:** the generated MP3 is checked for readable audio, valid duration, supported channel count and successful decoding before replacement.
 - **Journaled replacement:** the app records the pending output hash before replacing the file. If the app or Mac stops mid-update, the next launch can determine whether to finish or clear the interrupted transaction.
@@ -27,7 +27,7 @@ A local macOS desktop app for preparing the Sunday intro and safely replacing th
 
 ## Important music limitation
 
-Pitch shifting moves every note by the same number of semitones. It does not rewrite the harmony. For example, shifting C Major up two semitones produces D Major, not D Minor. The app therefore only allows source and target keys with the same mode. If the intro needs a different mode, it needs a different arrangement or source recording.
+Pitch shifting moves every note by the same number of semitones. It does not rewrite the harmony. For example, shifting C Major up two semitones produces D Major, not D Minor. The app can still move the tonic when the target mode differs, but it warns that the intro keeps its original mode. If the intro itself must become major or minor, it needs a different arrangement or source recording.
 
 The shortest chromatic interval is used. At exactly six semitones, the app consistently chooses +6.
 
