@@ -1,6 +1,6 @@
 import unittest
 
-from audio_engine import NOTES, asset_id, key_parts, transpose_semitones
+from audio_engine import NOTES, asset_id, key_mode_mismatch, key_parts, transpose_semitones
 
 
 class KeyMathTests(unittest.TestCase):
@@ -21,9 +21,10 @@ class KeyMathTests(unittest.TestCase):
     def test_same_key_is_zero(self):
         self.assertEqual(transpose_semitones("A Minor", "A Minor"), 0)
 
-    def test_mode_change_is_rejected(self):
-        with self.assertRaisesRegex(ValueError, "different modes"):
-            transpose_semitones("C Major", "D Minor")
+    def test_mode_change_warns_but_tonic_can_still_move(self):
+        self.assertEqual(transpose_semitones("C Major", "D Minor"), 2)
+        self.assertTrue(key_mode_mismatch("C Major", "D Minor"))
+        self.assertFalse(key_mode_mismatch("C Major", "D Major"))
 
     def test_invalid_key_is_rejected(self):
         with self.assertRaises(ValueError):
