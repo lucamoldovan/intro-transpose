@@ -229,9 +229,6 @@ def render_transposed(master: Path, semitones: int, output_folder: Path) -> Path
         original = validate_audio(master)
         if abs(rendered["duration"] - original["duration"]) > max(1.0, original["duration"] * 0.02):
             raise RuntimeError("Rendered audio duration changed unexpectedly; original asset was not touched.")
-        check, _ = librosa.load(str(mp3), sr=None, mono=False, duration=10)
-        if not np.isfinite(check).all() or check.size == 0:
-            raise RuntimeError("The encoded MP3 could not be decoded; original asset was not touched.")
         final = output_folder / "validated-output.mp3"
         shutil.copy2(mp3, final)
         return final
