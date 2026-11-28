@@ -21,9 +21,10 @@ A local macOS desktop app for preparing the Sunday intro and safely replacing th
 1. On first setup, choose the actual managed ProPresenter MP3.
 2. Click **Set Original Master** and confirm the file is the untouched original.
 3. Detect the original key from the master, then verify it by ear and correct it if needed.
-4. Choose the key of Sunday's first song.
-5. Click **Generate & Update ProPresenter** and confirm the exact destination.
-6. Verify playback in ProPresenter before service. If it plays the old audio, reload the media or restart ProPresenter and verify again.
+4. Click **Confirm original key**. This confirmation is remembered separately for each selected asset.
+5. Choose the key of Sunday's first song.
+6. Click **Generate & Update ProPresenter** and confirm the exact destination. If major/minor mode differs, read the warning and decide whether tonic-only transposition is appropriate.
+7. Verify playback in ProPresenter before service. If it plays the old audio, reload the media or restart ProPresenter and verify again.
 
 ## Important music limitation
 
