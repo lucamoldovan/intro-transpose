@@ -33,7 +33,9 @@ class MusicPrep:
             for item in raw_assets:
                 try:
                     candidate = Path(item).expanduser()
-                    if candidate.suffix.lower() == ".mp3" and candidate not in self.asset_paths:
+                    if candidate.suffix.lower() == ".mp3" and not any(
+                        existing.resolve() == candidate.resolve() for existing in self.asset_paths
+                    ):
                         self.asset_paths.append(candidate)
                 except (TypeError, ValueError):
                     pass
@@ -217,7 +219,8 @@ class MusicPrep:
         self.asset_list.delete(0, tk.END)
         for path in self.asset_paths:
             marker = "  ✓" if path.is_file() else "  (missing)"
-            self.asset_list.insert(tk.END, path.name + marker)
+            # Include the parent folder so same-named assets remain distinguishable.
+            self.asset_list.insert(tk.END, f"{path.name}  —  {path.parent.name}{marker}")
         selected_index = next((i for i, path in enumerate(self.asset_paths)
                                if path.expanduser().resolve() == self.audio_path.expanduser().resolve()), None)
         if selected_index is not None:
@@ -228,7 +231,8 @@ class MusicPrep:
         path = Path(path).expanduser()
         if path.suffix.lower() != ".mp3" or not path.is_file():
             return False
-        if path not in self.asset_paths:
+        canonical = path.resolve()
+        if not any(existing.resolve() == canonical for existing in self.asset_paths):
             self.asset_paths.append(path)
         return True
 
