@@ -141,7 +141,11 @@ class MusicPrep:
         selected = filedialog.askopenfilename(title="Select the ProPresenter intro MP3",
                     filetypes=[("MP3 audio", "*.mp3")])
         if selected:
-            self.audio_path = Path(selected)
+            new_path = Path(selected)
+            if new_path.expanduser().resolve() != self.audio_path.expanduser().resolve():
+                self.original_key.set("C Major")
+                self.detect_hint.config(text="New asset selected. Detect or enter this file's original key.")
+            self.audio_path = new_path
             settings = read_settings()
             settings["audio_path"] = str(self.audio_path)
             settings["original_key"] = self.original_key.get()
