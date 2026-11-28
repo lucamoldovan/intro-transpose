@@ -78,14 +78,14 @@ def key_parts(key: str) -> tuple[int, str]:
         raise ValueError(f"Unsupported musical key: {key}") from None
 
 
+def key_mode_mismatch(source_key: str, target_key: str) -> bool:
+    return key_parts(source_key)[1] != key_parts(target_key)[1]
+
+
 def transpose_semitones(source_key: str, target_key: str) -> int:
-    source_note, source_mode = key_parts(source_key)
-    target_note, target_mode = key_parts(target_key)
-    if source_mode != target_mode:
-        raise ValueError(
-            "The original and target keys use different modes. Pitch shifting cannot turn "
-            "a major intro into a minor intro (or vice versa). Choose a target in the same mode."
-        )
+    source_note, _ = key_parts(source_key)
+    target_note, _ = key_parts(target_key)
+    # Pitch shifting moves the tonic but preserves the source harmony/mode.
     # At a tritone both directions are equally short; choose +6 consistently.
     return (target_note - source_note + 6) % 12 - 6
 
