@@ -275,13 +275,25 @@ def detect_key(audio_path: Path) -> tuple[str, str]:
     return best_key, confidence
 
 
-def encode_mp3(wav_path: Path, mp3_path: Path) -> None:
+def encode_mp3(wav_path: Path, mp3_path: Path, metadata_source: Path | None = None) -> None:
     ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
     command = [
         ffmpeg, "-y", "-nostdin", "-hide_banner", "-loglevel", "error",
-        "-i", str(wav_path), "-map_metadata", "-1", "-map", "0:a:0",
-        "-codec:a", "libmp3lame", "-q:a", "2", str(mp3_path)
+        "-i", str(wav_path)
     ]
+    if metadata_source is not None:
+        # Keep the original ID3 tags and any embedded cover-art stream while
+        # taking audio only from the newly rendered WAV.
+        command += [
+            "-i", str(metadata_source), "-map", "0:a:0", "-map", "1:v?",
+            "-map_metadata", "1"
+        ]
+    else:
+        command += ["-map_metadata", "-1", "-map", "0:a:0"]
+    command += ["-codec:a", "libmp3lame", "-q:a", "2"]
+    if metadata_source is not None:
+        command += ["-codec:v", "copy", "-disposition:v", "attached_pic"]
+    command.append(str(mp3_path))
     try:
         result = subprocess.run(command, capture_output=True, text=True, timeout=300)
     except subprocess.TimeoutExpired as error:
@@ -317,7 +329,7 @@ def render_transposed(master: Path, semitones: int, output_folder: Path) -> Path
         wav = Path(work) / "render.wav"
         mp3 = Path(work) / "render.mp3"
         sf.write(str(wav), shifted.T if shifted.ndim == 2 else shifted, sr, subtype="PCM_24")
-        encode_mp3(wav, mp3)
+        encode_mp3(wav, mp3, metadata_source=master)
         rendered_info = validate_audio(mp3)
         tolerance = max(0.20, original_info["duration"] * 0.005)
         if abs(rendered_info["duration"] - original_info["duration"]) > tolerance:
@@ -332,7 +344,7 @@ def render_transposed(master: Path, semitones: int, output_folder: Path) -> Path
         if decoded_peak > 0.999:
             corrected = decoded * (0.98 / decoded_peak)
             sf.write(str(wav), corrected.T if corrected.ndim == 2 else corrected, sr, subtype="PCM_24")
-            encode_mp3(wav, mp3)
+            encode_mp3(wav, mp3, metadata_source=master)
             validate_audio(mp3)
             decoded_check, _ = librosa.load(str(mp3), sr=None, mono=False)
             if not np.isfinite(decoded_check).all() or float(np.max(np.abs(decoded_check))) > 0.999:
