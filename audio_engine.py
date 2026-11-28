@@ -289,8 +289,10 @@ def render_transposed(master: Path, semitones: int, output_folder: Path) -> Path
     audio, sr = librosa.load(str(master), sr=None, mono=False)
     if audio.size == 0 or not np.isfinite(audio).all():
         raise ValueError("The original audio contains invalid or empty samples.")
+    # librosa handles mono and multi-channel arrays on the final sample axis;
+    # its pitch_shift API does not accept an axis keyword.
     shifted = audio if semitones == 0 else librosa.effects.pitch_shift(
-        y=audio, sr=sr, n_steps=semitones, axis=-1
+        y=audio, sr=sr, n_steps=semitones
     )
     if not np.isfinite(shifted).all():
         raise RuntimeError("Pitch shifting produced invalid audio.")
