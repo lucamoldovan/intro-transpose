@@ -273,3 +273,36 @@ def update_manifest(path: Path, manifest: dict, output_hash: str) -> None:
 
 def expected_asset_hash(manifest: dict) -> str:
     return manifest.get("last_output_sha256") or manifest["baseline_asset_sha256"]
+
+
+def recover_pending_transaction(destination: Path, manifest: dict) -> str | None:
+    """Finish or clear a journaled replacement after an interrupted app run."""
+    pending = manifest.get("pending_output_sha256")
+    if not pending:
+        return None
+    current = sha256_file(destination) if Path(destination).is_file() else None
+    if current == pending:
+        manifest["last_output_sha256"] = pending
+        manifest["pending_output_sha256"] = None
+        update_manifest(destination, manifest, pending)
+        return "A previously completed replacement was safely finalized."
+    expected = expected_asset_hash(manifest)
+    if current == expected:
+        manifest["pending_output_sha256"] = None
+        _, manifest_path, _ = paths_for(destination)
+        atomic_write_text(manifest_path, json.dumps(manifest, indent=2))
+        return "An interrupted replacement had not been committed; the original asset is still intact."
+    return "An interrupted update needs attention. The current asset differs from both the previous and pending versions."
+
+
+def replace_asset_transaction(source: Path, destination: Path, manifest: dict) -> tuple[str, str]:
+    """Journal intent before replacing; recover_pending_transaction resolves crashes."""
+    source_hash = sha256_file(source)
+    _, manifest_path, _ = paths_for(destination)
+    manifest["pending_output_sha256"] = source_hash
+    atomic_write_text(manifest_path, json.dumps(manifest, indent=2))
+    output_hash, backup = atomic_replace(source, destination, expected_asset_hash(manifest))
+    manifest["last_output_sha256"] = output_hash
+    manifest["pending_output_sha256"] = None
+    atomic_write_text(manifest_path, json.dumps(manifest, indent=2))
+    return output_hash, backup
