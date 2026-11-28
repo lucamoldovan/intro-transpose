@@ -430,6 +430,15 @@ def replace_selected_asset():
         latest_manifest = engine.master_status(path)[1]
         if not latest_manifest:
             raise RuntimeError("The protected original master is no longer valid.")
+        recovery = engine.recover_pending_transaction(path, latest_manifest)
+        if recovery and "needs attention" in recovery:
+            raise RuntimeError(recovery)
+        if recovery and "safely finalized" in recovery:
+            clear_preview()
+            return {
+                "updated": True,
+                "message": "A previous replacement was safely finalized. ProPresenter audio is already updated.",
+            }
         engine.replace_asset_transaction(preview_path, path, latest_manifest)
     except Exception as error:
         raise HTTPException(400, str(error)) from error
